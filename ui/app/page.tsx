@@ -18,6 +18,12 @@ type ScanMarket = {
     inflation_trend?: number | null;
     rate_trend?: number | null;
     momentum?: number | null;
+    volatility?: number | null;
+    deviation?: number | null;
+    deviation_speed?: number | null;
+    rolling_std?: number | null;
+    dislocation_signal?: number | null;
+    regime_classification?: string | null;
   };
   data_sources?: Record<string, string>;
   confidence?: number | null;
@@ -80,6 +86,12 @@ function sourceState(value: string | undefined) {
   return { upper, state };
 }
 
+function sourceClasses(state: string) {
+  return state === "LIVE"
+    ? "border-green-200 bg-green-50 text-green-900"
+    : "border-red-200 bg-red-50 text-red-900";
+}
+
 export default async function Home() {
   const scan = await fetchScanPayload();
 
@@ -105,12 +117,12 @@ export default async function Home() {
   const liveModels = results.filter((item) => item.status === "ok").length;
   const insufficient = results.filter((item) => item.status !== "ok").length;
   const tradeable = results.filter((item) => Boolean(item.tradeable)).length;
-  const strongest = [...results]
-    .filter((item) => item.status === "ok")
+  const topOpportunities = [...results]
+    .filter((item) => item.status === "ok" && item.edge != null)
     .sort(
       (a, b) =>
-        Math.abs(b.signal_adjustment ?? 0) -
-        Math.abs(a.signal_adjustment ?? 0),
+        Number(Boolean(b.tradeable)) - Number(Boolean(a.tradeable)) ||
+        Math.abs(b.edge ?? 0) - Math.abs(a.edge ?? 0),
     )
     .slice(0, 5);
   const ranked = results.filter(
@@ -130,10 +142,10 @@ export default async function Home() {
         <section className="space-y-3">
           <h2 className="text-xl font-semibold">Data Source Status</h2>
           <div className="grid gap-3 md:grid-cols-3">
-            {["kalshi", "macro", "crypto"].map((source) => {
+            {["kalshi", "macro", "crypto", "snapshots"].map((source) => {
               const state = sourceState(statuses[source]);
               return (
-                <div key={source} className="border border-gray-200 bg-white p-4">
+                <div key={source} className={`border p-4 ${sourceClasses(state.state)}`}>
                   <div className="text-sm font-medium capitalize text-gray-600">
                     {source}
                   </div>
@@ -165,14 +177,14 @@ export default async function Home() {
         </section>
 
         <section className="space-y-3">
-          <h2 className="text-xl font-semibold">Strongest Real Signals</h2>
-          {strongest.length === 0 ? (
+          <h2 className="text-xl font-semibold">Top Opportunities</h2>
+          {topOpportunities.length === 0 ? (
             <p className="border border-gray-200 bg-white p-4 text-gray-600">
               No markets currently have sufficient live data across required sources.
             </p>
           ) : (
             <div className="space-y-3">
-              {strongest.map((item) => (
+              {topOpportunities.map((item) => (
                 <div
                   key={item.market_id}
                   className={`border-l-4 border-gray-300 p-4 ${signalClasses(
@@ -182,11 +194,15 @@ export default async function Home() {
                 >
                   <div className="font-semibold">{item.market_id}</div>
                   <div className="mt-1 text-sm">
-                    asset_class={item.asset_class} | signal={item.signal} | edge=
-                    {formatPercent(item.edge)} | inflation=
+                    asset_class={item.asset_class} | signal={item.signal} | strength=
+                    {formatPercent(item.signal_adjustment)} | edge=
+                    {formatPercent(item.edge)} | tradeable=
+                    {item.tradeable ? "yes" : "no"} | inflation=
                     {formatNumber(item.signal_inputs?.inflation_trend, 4)} | rate=
                     {formatNumber(item.signal_inputs?.rate_trend, 4)} | momentum=
-                    {formatNumber(item.signal_inputs?.momentum, 4)}
+                    {formatNumber(item.signal_inputs?.momentum, 4)} | deviation=
+                    {formatNumber(item.signal_inputs?.deviation, 4)} | dislocation=
+                    {formatNumber(item.signal_inputs?.dislocation_signal, 4)}
                   </div>
                 </div>
               ))}
@@ -234,10 +250,14 @@ export default async function Home() {
                     "p_market",
                     "p_model",
                     "edge",
+                    "strength",
                     "inflation_trend",
                     "rate_trend",
                     "momentum",
+                    "deviation",
+                    "dislocation",
                     "signal",
+                    "tradeable",
                     "reason",
                   ].map((heading) => (
                     <th key={heading} className="border-b border-gray-300 p-3">
@@ -267,6 +287,9 @@ export default async function Home() {
                       {formatPercent(item.edge)}
                     </td>
                     <td className="border-b border-gray-200 p-3">
+                      {formatPercent(item.signal_adjustment)}
+                    </td>
+                    <td className="border-b border-gray-200 p-3">
                       {formatNumber(item.signal_inputs?.inflation_trend, 4)}
                     </td>
                     <td className="border-b border-gray-200 p-3">
@@ -275,8 +298,17 @@ export default async function Home() {
                     <td className="border-b border-gray-200 p-3">
                       {formatNumber(item.signal_inputs?.momentum, 4)}
                     </td>
+                    <td className="border-b border-gray-200 p-3">
+                      {formatNumber(item.signal_inputs?.deviation, 4)}
+                    </td>
+                    <td className="border-b border-gray-200 p-3">
+                      {formatNumber(item.signal_inputs?.dislocation_signal, 4)}
+                    </td>
                     <td className="border-b border-gray-200 p-3 font-semibold">
                       {item.signal}
+                    </td>
+                    <td className="border-b border-gray-200 p-3">
+                      {item.tradeable ? "yes" : "no"}
                     </td>
                     <td className="border-b border-gray-200 p-3">{item.reason}</td>
                   </tr>
