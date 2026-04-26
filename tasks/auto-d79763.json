@@ -1,0 +1,14 @@
+{
+  "id": "auto-d79763",
+  "description": "Fix UI in ui/ directory and restore Tailwind styling",
+  "scope": "backend",
+  "priority": 3,
+  "status": "in_progress",
+  "assigned_agent": "local-agent",
+  "source": "local",
+  "branch": "feature/auto-d79763",
+  "worktree": "/home/dboehmeiii/Desktop/repos/Kalsher/.aiwf/worktrees/auto-d79763",
+  "pr_hint": null,
+  "created_at": "2026-04-26T06:56:48+00:00",
+  "updated_at": "2026-04-26T06:56:50+00:00"
+}

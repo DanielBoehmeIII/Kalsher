@@ -1,0 +1,14 @@
+{
+  "id": "auto-b3dcb2",
+  "description": "Fix UI in ui/ directory and restore Tailwind styling",
+  "scope": "backend",
+  "priority": 3,
+  "status": "in_progress",
+  "assigned_agent": "local-agent",
+  "source": "local",
+  "branch": "feature/auto-b3dcb2",
+  "worktree": "/home/dboehmeiii/Desktop/repos/Kalsher/.aiwf/worktrees/auto-b3dcb2",
+  "pr_hint": null,
+  "created_at": "2026-04-26T07:01:55+00:00",
+  "updated_at": "2026-04-26T07:01:57+00:00"
+}

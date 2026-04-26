@@ -1,0 +1,14 @@
+{
+  "id": "auto-19a1bd",
+  "description": "Fix the Next.js UI in ui/ so that:\n- layout.tsx only contains RootLayout and imports globals.css\n- page.tsx only contains the Home component\n- Tailwind CSS is fully working and applied\n- the dashboard table is clean, readable, and properly styled\n\nOnly modify files inside ui/.\nDo not touch backend or aiwf code.",
+  "scope": "backend",
+  "priority": 3,
+  "status": "failed",
+  "assigned_agent": "local-agent",
+  "source": "local",
+  "branch": "feature/auto-19a1bd",
+  "worktree": "/home/dboehmeiii/Desktop/repos/Kalsher/.aiwf/worktrees/auto-19a1bd",
+  "pr_hint": null,
+  "created_at": "2026-04-26T07:51:50+00:00",
+  "updated_at": "2026-04-26T07:58:53+00:00"
+}

@@ -1,0 +1,14 @@
+{
+  "id": "auto-028992",
+  "description": "test new behavior",
+  "scope": "backend",
+  "priority": 3,
+  "status": "in_progress",
+  "assigned_agent": "local-agent",
+  "source": "local",
+  "branch": "feature/auto-028992",
+  "worktree": "/home/dboehmeiii/Desktop/repos/Kalsher/.aiwf/worktrees/auto-028992",
+  "pr_hint": null,
+  "created_at": "2026-04-26T07:30:07+00:00",
+  "updated_at": "2026-04-26T07:30:09+00:00"
+}
