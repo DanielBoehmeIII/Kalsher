@@ -2,5 +2,11 @@ __pycache__/
 *.pyc
 node_modules/
 .next/
+ui/.next/
+ui/tsconfig.tsbuildinfo
 .env
+.env.*
+!.env.example
+data/snapshots.parquet
 *.log
+.gitignore

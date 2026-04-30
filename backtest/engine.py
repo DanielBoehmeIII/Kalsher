@@ -80,6 +80,7 @@ def summarize_signal_contributions(trades: pd.DataFrame) -> pd.DataFrame:
 
     component_columns = {
         "momentum": "momentum_component",
+        "deviation": "deviation_component",
         "dislocation": "dislocation_component",
         "macro": "macro_component",
         "volatility": "volatility_component",
@@ -121,6 +122,7 @@ def _compute_past_only_features(frame: pd.DataFrame, cfg: BacktestConfig) -> pd.
     features = frame.copy()
     grouped = features.groupby("market_id", sort=False)
 
+    features["prior_snapshot_count"] = grouped.cumcount()
     features["prev_p_market"] = grouped["p_market"].shift(1)
     features["rolling_mean_p_market"] = grouped["p_market"].transform(
         lambda series: series.shift(1).expanding(min_periods=cfg.min_history).mean()
@@ -191,6 +193,7 @@ def _predict_row(row: pd.Series) -> dict[str, object]:
         rolling_std_p_market=_safe_float(row.get("rolling_std_p_market")),
         previous_deviation=_safe_float(row.get("prev_deviation")),
         last_snapshot_ts=_safe_timestamp(row.get("prev_ts")),
+        prior_snapshot_count=int(row.get("prior_snapshot_count") or 0),
     )
     output = LiveForecaster.predict(
         market=market,
@@ -217,9 +220,13 @@ def _predict_row(row: pd.Series) -> dict[str, object]:
         "asset_class": output.asset_class,
         "momentum": output.signal_inputs.momentum,
         "momentum_component": components["momentum_component"],
+        "deviation_component": components["deviation_component"],
         "dislocation_component": components["dislocation_component"],
         "macro_component": components["macro_component"],
         "volatility_component": components["volatility_component"],
+        "confidence": output.confidence,
+        "position_size": output.position_size,
+        "required_edge_threshold": output.signal_inputs.required_edge,
     }
 
 
@@ -227,7 +234,13 @@ def _apply_trade_quality_filters(frame: pd.DataFrame, cfg: BacktestConfig) -> pd
     filtered = frame.copy()
     filtered["entry_edge"] = filtered["entry_edge"].fillna(0.0).astype(float)
     direction = np.sign(filtered["entry_edge"])
-    component_columns = ["momentum_component", "dislocation_component", "macro_component", "volatility_component"]
+    component_columns = [
+        "momentum_component",
+        "deviation_component",
+        "dislocation_component",
+        "macro_component",
+        "volatility_component",
+    ]
     active_components = filtered[component_columns].abs() > 1e-12
     component_sign = np.sign(filtered[component_columns])
     direction_frame = pd.DataFrame(
@@ -237,10 +250,13 @@ def _apply_trade_quality_filters(frame: pd.DataFrame, cfg: BacktestConfig) -> pd
     aligned_components = active_components & (component_sign == direction_frame)
     filtered["active_signal_count"] = active_components.sum(axis=1)
     filtered["agreeing_signal_count"] = aligned_components.sum(axis=1)
-    filtered["required_edge_threshold"] = np.where(
+    fallback_threshold = np.where(
         filtered["agreeing_signal_count"] >= cfg.min_agreeing_signals,
         0.02,
         cfg.weak_signal_edge_threshold,
+    )
+    filtered["required_edge_threshold"] = filtered["required_edge_threshold"].fillna(
+        pd.Series(fallback_threshold, index=filtered.index)
     )
     return filtered
 
@@ -265,6 +281,7 @@ def _summarize_trades(trades: pd.DataFrame) -> BacktestResult:
                 "regime_classification",
                 "momentum",
                 "momentum_component",
+                "deviation_component",
                 "dislocation_component",
                 "macro_component",
                 "volatility_component",

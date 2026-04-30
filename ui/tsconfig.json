@@ -12,6 +12,13 @@
     "incremental": true,
     "module": "esnext",
     "esModuleInterop": true,
+    "baseUrl": ".",
+    "ignoreDeprecations": "6.0",
+    "paths": {
+      "@/*": [
+        "./*"
+      ]
+    },
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
     "isolatedModules": true,
