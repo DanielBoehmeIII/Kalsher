@@ -14,6 +14,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 from data.kalshi_client import ActiveMarket
 from data.providers.alpha_vantage import AlphaVantageFinancialClient, parse_price_contract
 from data.providers.gdelt import GdeltNewsClient, parse_news_query
+from data.providers.entertainment import EntertainmentOpenDataClient, parse_entertainment_contract
 from data.providers.open_meteo import OpenMeteoWeatherClient, parse_weather_contract
 
 
@@ -795,44 +796,106 @@ class CultureEvidenceAdapter(OptionalEvidenceAdapter):
         "BOX_OFFICE_API_KEY",
         "MUSIC_CHART_API_KEY",
         "SOCIAL_TREND_API_KEY",
+        "SOCIAL_TREND_REDDIT_ENABLED",
+        "REDDIT_USER_AGENT",
+        "MUSICBRAINZ_USER_AGENT",
         "AWARDS_PREDICTION_API_KEY",
     )
     missing_sources = ("news_data", "box_office_data", "music_chart_data", "social_trend_data", "awards_prediction_data")
     provider_label = "culture evidence"
     slots = (
         ProviderSlot(key="news", label="GDELT news provider", env_keys=("NEWS_PROVIDER", "CULTURE_NEWS_API_KEY"), missing_sources=("news_data",)),
+        ProviderSlot(key="catalog", label="Apple iTunes + MusicBrainz catalog/release data", env_keys=("MUSICBRAINZ_USER_AGENT", "ITUNES_COUNTRY"), missing_sources=("music_chart_data",)),
+        ProviderSlot(key="social", label="Reddit public search social trend data", env_keys=("REDDIT_USER_AGENT", "SOCIAL_TREND_REDDIT_ENABLED"), missing_sources=("social_trend_data",)),
         ProviderSlot(key="box_office", label="box office provider", env_keys=("BOX_OFFICE_API_KEY",), missing_sources=("box_office_data",)),
-        ProviderSlot(key="music_charts", label="music/chart provider", env_keys=("MUSIC_CHART_API_KEY",), missing_sources=("music_chart_data",)),
+        ProviderSlot(key="awards", label="awards prediction provider", env_keys=("AWARDS_PREDICTION_API_KEY",), missing_sources=("awards_prediction_data",)),
     )
 
-    def __init__(self, news_client: GdeltNewsClient | None = None) -> None:
+    def __init__(
+        self,
+        news_client: GdeltNewsClient | None = None,
+        entertainment_client: EntertainmentOpenDataClient | None = None,
+    ) -> None:
         self.news_client = news_client or GdeltNewsClient()
+        self.entertainment_client = entertainment_client or EntertainmentOpenDataClient()
 
     def collect(self, market: ActiveMarket) -> EvidenceAdapterOutput:
-        if not _has_any_token(market, {"OSCAR", "OSCARS", "GRAMMY", "GRAMMYS", "EMMY", "EMMYS", "MOVIE", "FILM", "BOX", "OFFICE", "CELEBRITY", "MUSIC", "ALBUM", "BILLBOARD", "ARTIST", "STREAMING", "TAYLOR", "SWIFT"}):
+        if not _has_any_token(
+            market,
+            {
+                "OSCAR", "OSCARS", "GRAMMY", "GRAMMYS", "EMMY", "EMMYS", "MOVIE", "FILM", "BOX", "OFFICE",
+                "CELEBRITY", "MUSIC", "ALBUM", "BILLBOARD", "ARTIST", "STREAMING", "STREAM", "STREAMS", "SPOTIFY",
+                "APPLE", "YOUTUBE", "TIKTOK", "INSTAGRAM", "TWITTER", "REDDIT", "HASHTAG", "TREND", "TRENDING",
+                "NETFLIX", "HBO", "DISNEY", "TAYLOR", "SWIFT",
+            },
+        ):
             return _not_applicable(self.source_key, self.provider_label, market)
-        result = self.news_client.fetch_news(parse_news_query(market), source_key=self.source_key)
+
+        news_result = self.news_client.fetch_news(parse_news_query(market), source_key=self.source_key)
+        entertainment_contract = parse_entertainment_contract(market)
+        entertainment_result = self.entertainment_client.fetch_context(entertainment_contract)
         missing = set(self.missing_sources)
+        provider_errors: dict[str, str] = {}
+        freshness: dict[str, str] = {}
         evidence = {
-            "available": result.status in {"active", "degraded_cache", "no_adjustment"},
+            "available": False,
             "as_of": datetime.now(timezone.utc).isoformat(),
             "provider": self.provider_label,
-            "news_provider": result.provider,
-            "news_status": result.status,
+            "news_provider": news_result.provider,
+            "news_status": news_result.status,
+            "entertainment_provider": entertainment_result.provider,
+            "entertainment_status": entertainment_result.status,
             "market_id": market.market_id,
-            **result.data,
+            "entertainment_contract": entertainment_contract.model_dump(),
+            **news_result.data,
+            **entertainment_result.data,
         }
-        if result.status in {"active", "degraded_cache", "no_adjustment"}:
+        if news_result.status in {"active", "degraded_cache", "no_adjustment"}:
             missing.discard("news_data")
-            if result.freshness:
-                evidence["news_freshness"] = result.freshness
-                evidence["provider_freshness"] = result.freshness
+            if news_result.freshness:
+                freshness["news_data"] = news_result.freshness
         else:
-            missing.update(result.missing_evidence)
-        return EvidenceAdapterOutput(self.source_key, result.status, evidence, sorted(missing), result.error)
+            missing.update(news_result.missing_evidence)
+        if entertainment_result.status in {"active", "degraded_cache", "no_adjustment"}:
+            if evidence.get("music_catalog_available") or entertainment_contract.vertical == "music":
+                missing.discard("music_chart_data")
+            if evidence.get("reddit_post_count") is not None:
+                missing.discard("social_trend_data")
+            if entertainment_result.freshness:
+                freshness["entertainment_open_data"] = entertainment_result.freshness
+        else:
+            missing.update(entertainment_result.missing_evidence)
+        if news_result.error:
+            provider_errors["news"] = news_result.error
+        if entertainment_result.error:
+            provider_errors["entertainment"] = entertainment_result.error
+        if provider_errors:
+            existing = evidence.get("provider_errors")
+            merged_errors = dict(existing) if isinstance(existing, dict) else {}
+            merged_errors.update(provider_errors)
+            evidence["provider_errors"] = merged_errors
+        if freshness:
+            evidence["freshness"] = freshness
+            evidence["provider_freshness"] = max(freshness.values())
+        evidence["available"] = bool(evidence.get("article_count") or evidence.get("catalog_match_count") or evidence.get("social_mentions"))
+        if news_result.status == "source_failed" and entertainment_result.status == "source_failed":
+            status = "source_failed"
+        elif evidence["available"]:
+            status = "active"
+        elif news_result.status in {"active", "degraded_cache", "no_adjustment"} or entertainment_result.status in {"active", "degraded_cache", "no_adjustment"}:
+            status = "no_adjustment"
+        else:
+            status = "insufficient_data"
+        error = "; ".join(provider_errors.values()) if provider_errors else None
+        return EvidenceAdapterOutput(self.source_key, status, evidence, sorted(missing), error)
 
     def source_status(self) -> SourceStatus:
-        return SourceStatus(source_key=self.source_key, status="configured", provider=self.provider_label, missing_evidence=["box_office_data", "music_chart_data", "social_trend_data", "awards_prediction_data"])
+        return SourceStatus(
+            source_key=self.source_key,
+            status="configured",
+            provider=self.provider_label,
+            missing_evidence=["box_office_data", "awards_prediction_data"],
+        )
 
 
 class LegalGeoEvidenceAdapter(OptionalEvidenceAdapter):

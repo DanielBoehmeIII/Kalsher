@@ -1,6 +1,6 @@
 # Kalsher Project Status
 
-Last updated: 2026-04-29
+Last updated: 2026-04-30
 
 ## Current Summary
 
@@ -32,7 +32,7 @@ Snapshot causality is preserved: the current scan is not used as prior history f
 - `data/kalshi_client.py`: Kalshi pagination, quote parsing, stable IDs, lifecycle and quote diagnostics, snapshot read/write.
 - `live/inference.py`: domain classification, domain models, registry, snapshot/microstructure adjustments, required-edge logic, prediction output.
 - `data/evidence_adapters.py`: domain adapter orchestration, sports contract parsing, provider status normalization, safe missing-key behavior.
-- `data/providers/`: provider clients for The Odds API, Alpha Vantage, Open-Meteo, and GDELT, with retries, cache fallback, and secret redaction.
+- `data/providers/`: provider clients for The Odds API, Alpha Vantage, Open-Meteo, GDELT, and entertainment open-data sources, with retries, cache fallback, and secret redaction.
 - `api/main.py`: FastAPI endpoints, scan orchestration, ranked/near-miss diagnostics, provider status serialization, export support.
 - `ui/app/page.tsx`: thin entry point for the dashboard.
 - `ui/app/api/scan/route.ts`: Next API proxy to the FastAPI scanner.
@@ -99,6 +99,7 @@ These domains now have real provider paths:
 - financial: Alpha Vantage quote threshold comparison
 - commodities: Alpha Vantage commodity or proxy quote threshold comparison
 - culture/news: GDELT recent article and source-count evidence
+- entertainment/culture: Apple iTunes Search API catalog context, MusicBrainz release context, and Reddit public-search social trend context
 - legal/geopolitical/news: GDELT recent article and source-count evidence
 
 Provider evidence is used only when the adapter can parse the contract and retrieve applicable data. Missing, ambiguous, disabled, or failed providers return explicit status and missing-evidence fields instead of fabricating an edge.
@@ -130,12 +131,13 @@ Current clients:
 - `AlphaVantageFinancialClient`
 - `OpenMeteoWeatherClient`
 - `GdeltNewsClient`
+- `EntertainmentOpenDataClient`
 
 Current behavior:
 
 - providers are optional
 - missing keys return `missing_key`
-- Open-Meteo and GDELT do not require API keys
+- Open-Meteo, GDELT, Apple iTunes Search, MusicBrainz, and Reddit public-search paths do not require API keys, though MusicBrainz/Reddit user-agent env vars are supported
 - provider responses are cached
 - stale successful cache can be used as degraded fallback where configured
 - provider errors are caught and redacted
@@ -154,6 +156,7 @@ Current behavior:
 - weather evidence settings
 - Alpha Vantage financial and commodity evidence keys
 - culture/news evidence settings
+- entertainment open-data settings (`MUSICBRAINZ_USER_AGENT`, `ITUNES_COUNTRY`, `REDDIT_USER_AGENT`, `SOCIAL_TREND_REDDIT_ENABLED`)
 - legal/geopolitical evidence settings
 - commodity evidence settings
 

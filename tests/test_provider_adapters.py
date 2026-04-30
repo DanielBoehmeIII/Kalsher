@@ -110,3 +110,62 @@ def test_weather_adapter_does_not_call_open_meteo_for_non_weather() -> None:
     output = WeatherEvidenceAdapter(weather_client=FailingClient()).collect(market)  # type: ignore[arg-type]
 
     assert output.status == "not_applicable"
+
+
+def test_entertainment_open_data_mocked_music_and_social_context(monkeypatch) -> None:
+    from data.providers.entertainment import EntertainmentOpenDataClient, parse_entertainment_contract
+
+    client = EntertainmentOpenDataClient()
+
+    def fake_cached_json(cache_key, url, *, params=None, headers=None, allow_degraded=False):  # type: ignore[no-untyped-def]
+        if cache_key.startswith("itunes:"):
+            return {"results": [{"trackName": "Test Track", "artistName": "Test Artist", "kind": "song"}]}, False
+        if cache_key.startswith("musicbrainz:"):
+            return {"releases": [{"title": "Test Album", "date": "2026-04-01", "score": 95}]}, False
+        return {"data": {"children": [{"data": {"title": "Test post", "subreddit": "Music", "score": 12, "num_comments": 3}}]}}, False
+
+    monkeypatch.setattr(client, "cached_json", fake_cached_json)
+    market = _market("KXMUSIC", "Will Taylor Swift be trending on Spotify?")
+
+    result = client.fetch_context(parse_entertainment_contract(market))
+
+    assert result.status == "active"
+    assert result.data["itunes_result_count"] == 1
+    assert result.data["musicbrainz_release_count"] == 1
+    assert result.data["reddit_post_count"] == 1
+    assert result.data["catalog_match_count"] == 2
+    assert result.data["social_mentions"] == 1
+    assert float(result.data["attention_score"]) > 0.0
+
+
+def test_culture_adapter_combines_news_catalog_and_social(monkeypatch) -> None:
+    from data.evidence_adapters import CultureEvidenceAdapter
+    from data.providers.base import ProviderResult
+
+    class FakeNewsClient:
+        provider = "fake_news"
+
+        def fetch_news(self, query, *, source_key):  # type: ignore[no-untyped-def]
+            return ProviderResult(source_key=source_key, status="active", provider=self.provider, data={"article_count": 2, "source_count": 2}, freshness="2026-04-29T00:00:00+00:00")
+
+    class FakeEntertainmentClient:
+        provider = "fake_entertainment"
+
+        def fetch_context(self, contract):  # type: ignore[no-untyped-def]
+            return ProviderResult(
+                source_key="entertainment_culture_data",
+                status="active",
+                provider=self.provider,
+                data={"catalog_match_count": 3, "social_mentions": 4, "reddit_post_count": 4, "attention_score": 0.25},
+                freshness="2026-04-29T00:00:00+00:00",
+            )
+
+    market = _market("KXGRAMMYS", "Will Taylor Swift win a Grammy and trend on TikTok?")
+    output = CultureEvidenceAdapter(news_client=FakeNewsClient(), entertainment_client=FakeEntertainmentClient()).collect(market)  # type: ignore[arg-type]
+
+    assert output.status == "active"
+    assert output.evidence["article_count"] == 2
+    assert output.evidence["catalog_match_count"] == 3
+    assert output.evidence["social_mentions"] == 4
+    assert "news_data" not in output.missing_evidence
+    assert "social_trend_data" not in output.missing_evidence

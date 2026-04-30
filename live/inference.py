@@ -1013,12 +1013,96 @@ class CultureDomainModel(ContractTemplateDomainModel):
     domain_label = "Culture"
     subtype_rules = {
         "awards": {"OSCAR", "OSCARS", "GRAMMY", "GRAMMYS", "EMMY", "EMMYS", "AWARD", "AWARDS"},
-        "music": {"MUSIC", "ALBUM", "SONG", "BILLBOARD", "ARTIST", "TOUR"},
+        "music": {"MUSIC", "ALBUM", "SONG", "BILLBOARD", "ARTIST", "TOUR", "SPOTIFY", "STREAM", "STREAMS"},
         "film": {"FILM", "MOVIE", "BOX", "OFFICE", "BOXOFFICE"},
-        "streaming": {"STREAMING", "NETFLIX", "DISNEY", "HBO"},
+        "streaming": {"STREAMING", "STREAM", "STREAMS", "NETFLIX", "DISNEY", "HBO", "YOUTUBE"},
         "celebrity": {"CELEBRITY", "TAYLOR", "SWIFT", "TRAVIS", "KELCE"},
-        "social_media": {"TIKTOK", "INSTAGRAM", "YOUTUBE", "TWITTER", "X"},
+        "social_media": {"TIKTOK", "INSTAGRAM", "YOUTUBE", "TWITTER", "X", "REDDIT", "HASHTAG", "TREND", "TRENDING", "MENTIONS"},
     }
+
+    def evaluate(self, market: ActiveMarket, context: DomainModelContext) -> DomainSignal:
+        parsed = self.parse_market(market)
+        source_key = self.missing_source
+        external_source = context.external_datasets.get(source_key)
+        if isinstance(external_source, dict):
+            source_prob = external_source.get("probability")
+            if isinstance(source_prob, int | float) and market.p_market is not None:
+                adjustment = float(np.clip((float(source_prob) - market.p_market) * 0.20, -0.03, 0.03))
+                return DomainSignal(
+                    domain=self.domain,
+                    model_name=self.name,
+                    status="active",
+                    adjustment=adjustment,
+                    confidence=0.30,
+                    evidence_used=[source_key],
+                    missing_evidence=[],
+                    explanation="Culture model used configured external probability evidence for the parsed entertainment contract.",
+                    debug=self._debug_base(
+                        str(parsed["parsed_market_type"]),
+                        0.65,
+                        "external_probability_compare",
+                        "",
+                        "confidence capped pending calibration",
+                        {
+                            **parsed,
+                            "external_prob": round(float(source_prob), 6),
+                            "provider_freshness": external_source.get("provider_freshness"),
+                            "provider_status": external_source.get("source_status"),
+                        },
+                    ),
+                )
+            catalog_count = external_source.get("catalog_match_count")
+            social_mentions = external_source.get("social_mentions")
+            attention_score = external_source.get("attention_score")
+            article_count = external_source.get("article_count")
+            if any(isinstance(value, int | float) for value in (catalog_count, social_mentions, attention_score, article_count)):
+                missing_payload = external_source.get("missing_evidence")
+                missing = [str(item) for item in missing_payload] if isinstance(missing_payload, list) else [source_key]
+                quality = 0.10
+                if isinstance(attention_score, int | float):
+                    quality = min(0.35, 0.10 + float(attention_score) * 0.50)
+                elif isinstance(catalog_count, int | float) or isinstance(social_mentions, int | float):
+                    quality = 0.20
+                evidence_used = [source_key, "kalshi_contract"]
+                if isinstance(catalog_count, int | float) and catalog_count > 0:
+                    evidence_used.append("entertainment_catalog")
+                if isinstance(social_mentions, int | float) and social_mentions > 0:
+                    evidence_used.append("social_trend_data")
+                if isinstance(article_count, int | float) and article_count > 0:
+                    evidence_used.append("news_context")
+                return DomainSignal(
+                    domain=self.domain,
+                    model_name=self.name,
+                    status="no_adjustment",
+                    adjustment=0.0,
+                    confidence=0.12 if quality > 0.10 else 0.05,
+                    evidence_used=evidence_used,
+                    missing_evidence=missing,
+                    explanation=(
+                        "Culture model used entertainment open-data context, but did not convert catalog, news, or social volume "
+                        "into a probability without a calibrated outcome-specific provider."
+                    ),
+                    debug=self._debug_base(
+                        str(parsed["parsed_market_type"]),
+                        quality,
+                        "entertainment_context_no_probability",
+                        "calibrated_entertainment_probability_unavailable",
+                        "catalog/news/social context is treated as weak context, not an authoritative outcome probability",
+                        {
+                            **parsed,
+                            "catalog_match_count": catalog_count,
+                            "social_mentions": social_mentions,
+                            "attention_score": attention_score,
+                            "article_count": article_count,
+                            "query_used": external_source.get("query_used") or external_source.get("entertainment_query"),
+                            "provider_status": external_source.get("source_status"),
+                            "entertainment_status": external_source.get("entertainment_status"),
+                            "news_status": external_source.get("news_status"),
+                            "provider_freshness": external_source.get("provider_freshness"),
+                        },
+                    ),
+                )
+        return super().evaluate(market, context)
 
 
 class WeatherDomainModel(ContractTemplateDomainModel):
@@ -1395,7 +1479,7 @@ class LiveForecaster:
         return bool({
             "OSCARS", "OSCAR", "GRAMMY", "GRAMMYS", "EMMY", "EMMYS", "MOVIE", "FILM",
             "BOXOFFICE", "TV", "CELEBRITY", "MUSIC", "CULTURE", "ALBUM", "BILLBOARD",
-            "ARTIST", "STREAMING",
+            "ARTIST", "STREAMING", "STREAM", "STREAMS", "SPOTIFY", "TIKTOK", "INSTAGRAM", "YOUTUBE", "REDDIT", "HASHTAG",
         } & tokens)
 
     @staticmethod
@@ -1471,7 +1555,8 @@ class LiveForecaster:
         if {
             "OSCARS", "OSCAR", "GRAMMY", "GRAMMYS", "EMMY", "EMMYS", "MOVIE", "FILM",
             "BOXOFFICE", "BOX", "OFFICE", "TV", "CELEBRITY", "MUSIC", "CULTURE", "ALBUM",
-            "BILLBOARD", "ARTIST", "STREAMING", "TAYLOR", "SWIFT", "TRAVIS", "KELCE",
+            "BILLBOARD", "ARTIST", "STREAMING", "STREAM", "STREAMS", "SPOTIFY", "TAYLOR", "SWIFT", "TRAVIS", "KELCE",
+            "TIKTOK", "INSTAGRAM", "YOUTUBE", "REDDIT", "HASHTAG",
         } & tokens:
             return MarketDomain.CULTURE
         if {
