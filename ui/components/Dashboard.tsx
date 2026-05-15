@@ -21,9 +21,10 @@ import { SkeletonDashboard } from "./SkeletonDashboard";
 import { MarketTable } from "./MarketTable";
 import { Badge, Panel } from "./ui-elements";
 import { titleCase } from "@/lib/format";
+import { API_BASE } from "@/lib/api";
 
 async function fetchScan(): Promise<ScanPayload> {
-  const response = await fetch("/api/scan", { cache: "no-store" });
+  const response = await fetch(`${API_BASE}/scan`, { cache: "no-store" });
   const payload = await response.json();
   if (!response.ok) {
     throw new Error(payload.error ?? "Scan request failed");

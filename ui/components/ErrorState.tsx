@@ -13,7 +13,7 @@ export function ErrorState({ error }: { error: string }) {
         <div>
           <h2 className="text-lg font-semibold text-white">Backend connection error</h2>
           <p className="mt-1 text-sm text-rose-100/80">{error}</p>
-          <p className="mt-2 text-sm text-slate-400">Start the FastAPI service or check `KALSHER_API_URL`, then refresh.</p>
+          <p className="mt-2 text-sm text-slate-400">Set `NEXT_PUBLIC_KALSHER_API_URL` or start the backend, then refresh.</p>
         </div>
       </div>
     </Panel>

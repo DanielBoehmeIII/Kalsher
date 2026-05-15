@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import APIRouter, FastAPI, HTTPException, Response
 from pydantic import BaseModel
 
 app = FastAPI(title="Kalsher API", version="0.2.0")
@@ -894,3 +894,16 @@ def _provider_errors_by_domain(items: list[dict[str, object]]) -> dict[str, list
         domain = str(item.get("domain") or item.get("internal_domain") or "unknown")
         errors.setdefault(domain, []).append(str(error))
     return errors
+
+
+# ---- Vercel /api prefix routes -------------------------------------------
+_api_router = APIRouter(prefix="/api")
+
+_api_router.get("/")(root)
+_api_router.get("/health")(health)
+_api_router.post("/predict")(predict)
+_api_router.get("/scan")(scan)
+_api_router.get("/scan/summary")(scan_summary)
+_api_router.get("/diagnostics/export")(diagnostics_export)
+
+app.include_router(_api_router)
