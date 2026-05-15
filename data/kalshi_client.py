@@ -454,7 +454,7 @@ class KalshiClient:
             return {}
         try:
             snapshots = pd.read_parquet(self.snapshots_path)
-        except (FileNotFoundError, ValueError, OSError):
+        except (ImportError, ModuleNotFoundError, FileNotFoundError, ValueError, OSError):
             return {}
         if snapshots.empty:
             return {}
