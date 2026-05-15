@@ -13,6 +13,9 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 class ProviderStatus(StrEnum):
     ACTIVE = "active"
     MISSING_KEY = "missing_key"
+    UNSUPPORTED_CONTRACT = "unsupported_contract"
+    NO_MATCH = "no_match"
+    RATE_LIMITED = "rate_limited"
     NOT_CONFIGURED = "not_configured"
     DISABLED = "disabled"
     INSUFFICIENT_DATA = "insufficient_data"

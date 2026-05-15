@@ -1,12 +1,13 @@
 "use client";
 
 import { BarChart3 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Toaster, toast } from "sonner";
 import type { ScanPayload } from "@/lib/types";
 import { DashboardHeader } from "./DashboardHeader";
 import { SourceHealth } from "./SourceHealth";
-import { ModelCoverage } from "./ModelCoverage";
+import { getCoverageTradeType, ModelCoverage } from "./ModelCoverage";
+import type { ModelCoverageSelection } from "./ModelCoverage";
 import { DomainCharts } from "./DomainCharts";
 import { OpportunityTabs } from "./OpportunityTabs";
 import { DiagnosticsSummary } from "./DiagnosticsSummary";
@@ -17,7 +18,9 @@ import { WhyNoTradesCard } from "./WhyNoTradesCard";
 import { CommandPalette } from "./CommandPalette";
 import { ErrorState } from "./ErrorState";
 import { SkeletonDashboard } from "./SkeletonDashboard";
-import { Panel } from "./ui-elements";
+import { MarketTable } from "./MarketTable";
+import { Badge, Panel } from "./ui-elements";
+import { titleCase } from "@/lib/format";
 
 async function fetchScan(): Promise<ScanPayload> {
   const response = await fetch("/api/scan", { cache: "no-store" });
@@ -35,6 +38,7 @@ export function Dashboard() {
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [coverageSelection, setCoverageSelection] = useState<ModelCoverageSelection | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -66,6 +70,13 @@ export function Dashboard() {
   }, [autoRefresh, refresh]);
 
   const statuses = payload?.data_source_status ?? {};
+  const diagnosticMarkets = payload?.diagnostics ?? payload?.markets ?? [];
+  const selectedCoverageMarkets = useMemo(() => {
+    if (!coverageSelection) return [];
+    return diagnosticMarkets.filter(
+      (market) => market.domain === coverageSelection.domain && getCoverageTradeType(market) === coverageSelection.tradeType,
+    );
+  }, [coverageSelection, diagnosticMarkets]);
 
   return (
     <main className="min-h-screen overflow-hidden bg-slate-950 text-slate-100">
@@ -95,7 +106,37 @@ export function Dashboard() {
 
             <SourceHealth statuses={statuses} errors={payload.data_source_errors} />
             <WhyNoTradesCard payload={payload} />
-            <ModelCoverage coverage={payload.model_coverage ?? []} />
+            <ModelCoverage
+              coverage={payload.model_coverage ?? []}
+              markets={diagnosticMarkets}
+              selected={coverageSelection}
+              onSelectTradeType={setCoverageSelection}
+            />
+            {coverageSelection ? (
+              <div className="grid gap-3">
+                <Panel className="p-5">
+                  <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                    <div>
+                      <h2 className="text-lg font-semibold text-white">Coverage Drilldown</h2>
+                      <p className="mt-1 text-sm text-slate-500">
+                        Showing all {titleCase(coverageSelection.tradeType)} markets routed to {titleCase(coverageSelection.domain)}.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone="info">{selectedCoverageMarkets.length} markets</Badge>
+                      <button
+                        type="button"
+                        onClick={() => setCoverageSelection(null)}
+                        className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-sm text-slate-300 transition hover:text-cyan-100"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                </Panel>
+                <MarketTable markets={selectedCoverageMarkets} diagnostics />
+              </div>
+            ) : null}
             <div className="grid gap-4 xl:grid-cols-2">
               <DomainCharts domainCounts={payload.domain_counts} statusCounts={payload.domain_model_status_counts} />
             </div>

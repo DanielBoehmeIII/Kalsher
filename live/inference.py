@@ -10,6 +10,7 @@ import numpy as np
 from data.crypto_client import CryptoSignals
 from data.kalshi_client import ActiveMarket
 from data.macro_client import MacroSignals
+from data.providers.entertainment import parse_entertainment_contract
 from evaluation.mispricing import EdgeEstimate, estimate_edge
 
 
@@ -1007,7 +1008,7 @@ class PoliticsDomainModel(ContractTemplateDomainModel):
     }
 
 
-class CultureDomainModel(ContractTemplateDomainModel):
+class EntertainmentCultureDomainModel(ContractTemplateDomainModel):
     domain = MarketDomain.CULTURE
     missing_source = "culture_news_data"
     domain_label = "Culture"
@@ -1022,9 +1023,68 @@ class CultureDomainModel(ContractTemplateDomainModel):
 
     def evaluate(self, market: ActiveMarket, context: DomainModelContext) -> DomainSignal:
         parsed = self.parse_market(market)
+        contract = parse_entertainment_contract(market)
+        parsed_payload = contract.model_dump()
         source_key = self.missing_source
         external_source = context.external_datasets.get(source_key)
         if isinstance(external_source, dict):
+            provider_statuses = external_source.get("entertainment_provider_statuses") or external_source.get("provider_statuses") or {}
+            direct_metric_value = external_source.get("direct_metric_value")
+            direct_metric_name = external_source.get("direct_metric_name")
+            direct_metric_provider = external_source.get("direct_metric_provider")
+            if (
+                contract.threshold_value is not None
+                and contract.metric in {"views", "followers", "streams"}
+                and direct_metric_name == contract.metric
+                and isinstance(direct_metric_value, int | float)
+                and market.p_market is not None
+            ):
+                observed = float(direct_metric_value)
+                threshold = float(contract.threshold_value)
+                distance = (observed - threshold) / max(threshold, 1.0)
+                if contract.comparison in {"below"}:
+                    distance *= -1
+                adjustment = float(np.clip(distance * 0.02, -0.02, 0.02))
+                return DomainSignal(
+                    domain=self.domain,
+                    model_name=self.name,
+                    status="active",
+                    adjustment=adjustment,
+                    confidence=0.28,
+                    evidence_used=[source_key, str(direct_metric_provider or "direct_metric_provider")],
+                    missing_evidence=[],
+                    explanation="Entertainment model compared a direct provider metric with the parsed contract threshold.",
+                    debug=self._debug_base(
+                        str(parsed["parsed_market_type"]),
+                        0.70,
+                        "direct_metric_threshold_compare",
+                        "",
+                        "confidence is capped because direct metrics are not a full probability forecast",
+                        {
+                            **parsed,
+                            "parsed_entertainment_form": parsed_payload,
+                            "entertainment_vertical": contract.vertical,
+                            "entertainment_metric": contract.metric,
+                            "entertainment_platform": contract.platform,
+                            "entertainment_entity": contract.entity_name,
+                            "entertainment_evidence_status": "direct_metric_available",
+                            "entertainment_missing_reason": "",
+                            "entertainment_adjustment_components": [f"{direct_metric_name}:{observed}", f"threshold:{threshold}"],
+                            "entertainment_provider_statuses": provider_statuses,
+                            "direct_metric_provider": direct_metric_provider,
+                            "direct_metric_value": observed,
+                        },
+                    ),
+                )
+            contract_missing_reason = contract.missing_reason
+            if contract.metric == "box_office":
+                contract_missing_reason = "box_office_provider_missing"
+            elif contract.metric == "award_win":
+                contract_missing_reason = "awards_probability_provider_missing"
+            elif contract.metric in {"chart_rank", "streams"}:
+                contract_missing_reason = "chart_stream_provider_missing"
+            elif contract.metric in {"mentions", "followers"}:
+                contract_missing_reason = "context_only_without_calibrated_social_baseline"
             source_prob = external_source.get("probability")
             if isinstance(source_prob, int | float) and market.p_market is not None:
                 adjustment = float(np.clip((float(source_prob) - market.p_market) * 0.20, -0.03, 0.03))
@@ -1045,6 +1105,15 @@ class CultureDomainModel(ContractTemplateDomainModel):
                         "confidence capped pending calibration",
                         {
                             **parsed,
+                            "parsed_entertainment_form": parsed_payload,
+                            "entertainment_vertical": contract.vertical,
+                            "entertainment_metric": contract.metric,
+                            "entertainment_platform": contract.platform,
+                            "entertainment_entity": contract.entity_name,
+                            "entertainment_evidence_status": "external_probability_available",
+                            "entertainment_missing_reason": "",
+                            "entertainment_adjustment_components": ["external_probability"],
+                            "entertainment_provider_statuses": provider_statuses,
                             "external_prob": round(float(source_prob), 6),
                             "provider_freshness": external_source.get("provider_freshness"),
                             "provider_status": external_source.get("source_status"),
@@ -1077,7 +1146,7 @@ class CultureDomainModel(ContractTemplateDomainModel):
                     adjustment=0.0,
                     confidence=0.12 if quality > 0.10 else 0.05,
                     evidence_used=evidence_used,
-                    missing_evidence=missing,
+                    missing_evidence=sorted(set([*missing, contract_missing_reason or source_key])),
                     explanation=(
                         "Culture model used entertainment open-data context, but did not convert catalog, news, or social volume "
                         "into a probability without a calibrated outcome-specific provider."
@@ -1090,6 +1159,15 @@ class CultureDomainModel(ContractTemplateDomainModel):
                         "catalog/news/social context is treated as weak context, not an authoritative outcome probability",
                         {
                             **parsed,
+                            "parsed_entertainment_form": parsed_payload,
+                            "entertainment_vertical": contract.vertical,
+                            "entertainment_metric": contract.metric,
+                            "entertainment_platform": contract.platform,
+                            "entertainment_entity": contract.entity_name,
+                            "entertainment_evidence_status": "context_only",
+                            "entertainment_missing_reason": contract_missing_reason,
+                            "entertainment_adjustment_components": [],
+                            "entertainment_provider_statuses": provider_statuses,
                             "catalog_match_count": catalog_count,
                             "social_mentions": social_mentions,
                             "attention_score": attention_score,
@@ -1103,6 +1181,9 @@ class CultureDomainModel(ContractTemplateDomainModel):
                     ),
                 )
         return super().evaluate(market, context)
+
+
+CultureDomainModel = EntertainmentCultureDomainModel
 
 
 class WeatherDomainModel(ContractTemplateDomainModel):
@@ -1500,6 +1581,13 @@ class LiveForecaster:
         compact_label = re.sub(r"[^A-Z0-9]+", "", market_label)
         sports_substrings = ("KXMVESPORTS", "KXNBA", "KXNFL", "KXMLB", "KXNHL")
         if any(value in compact_label for value in sports_substrings):
+            return MarketDomain.SPORTS
+        if {
+            "NBA", "NFL", "MLB", "NHL", "WNBA", "NCAAF", "NCAAB", "MLS", "UFC",
+            "LAKERS", "CELTICS", "KNICKS", "WARRIORS", "DODGERS", "YANKEES",
+            "CHIEFS", "EAGLES", "COWBOYS", "FINALS", "SUPER", "BOWL", "PLAYOFF",
+            "PLAYER", "PROP", "TOUCHDOWN", "REBOUND", "ASSIST", "STRIKEOUT",
+        } & tokens:
             return MarketDomain.SPORTS
         if (
             "KXMVECROSSCATEGORY" in compact_label

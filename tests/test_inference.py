@@ -253,6 +253,11 @@ def test_visible_kalshi_categories_map_to_internal_domains() -> None:
         ("Tech & Science", "Will SpaceX launch Starship?", MarketDomain.TECHNOLOGY, False),
         ("Trending", "Will Bitcoin be above $100,000?", MarketDomain.CRYPTO, True),
         ("Trending", "Will the Lakers win the NBA Finals?", MarketDomain.SPORTS, True),
+        ("Trending", "Will Bitcoin trend above $100,000?", MarketDomain.CRYPTO, True),
+        ("Trending", "Will Nvidia earnings beat expectations?", MarketDomain.FINANCIAL, True),
+        ("Culture", "Will Taylor Swift reach #1 on Spotify?", MarketDomain.CULTURE, False),
+        ("Culture", "Will a trailer reach 10M YouTube views?", MarketDomain.CULTURE, False),
+        ("Culture", "Will Netflix renew the show?", MarketDomain.CULTURE, False),
         ("Mentions", "Will Trump win the Republican primary?", MarketDomain.POLITICS, True),
         ("Mentions", "Will Nvidia earnings beat expectations?", MarketDomain.FINANCIAL, True),
         ("Companies", "Will Nvidia earnings beat expectations?", MarketDomain.FINANCIAL, False),
@@ -772,6 +777,75 @@ def test_culture_market_without_history_stays_at_market_probability() -> None:
     assert output.domain_signal_adjustment == 0.0
     assert output.snapshot_signal_adjustment == 0.0
     assert output.p_model == output.p_market
+
+
+def test_entertainment_model_scores_only_direct_comparable_metric() -> None:
+    market = ActiveMarket(
+        market_id="KXYOUTUBE-VIEWS",
+        title="Will the trailer reach 10M YouTube views?",
+        market_type="binary",
+        status="open",
+        yes_bid=0.49,
+        yes_ask=0.51,
+        p_market=0.50,
+        volume=250.0,
+    )
+    output = LiveForecaster.predict(
+        market=market,
+        macro_signals=None,
+        crypto_signals=None,
+        macro_status="fail",
+        crypto_status="fail",
+        external_datasets={
+            "culture_news_data": {
+                "source_status": "active",
+                "direct_metric_name": "views",
+                "direct_metric_value": 12_000_000,
+                "direct_metric_provider": "youtube",
+                "entertainment_provider_statuses": {"youtube": "active"},
+            }
+        },
+    )
+
+    assert output.domain_signal_status == "active"
+    assert output.domain_signal_adjustment is not None
+    assert output.domain_signal_adjustment > 0.0
+    assert output.domain_debug is not None
+    assert output.domain_debug["entertainment_evidence_status"] == "direct_metric_available"
+
+
+def test_entertainment_awards_context_does_not_create_edge() -> None:
+    market = ActiveMarket(
+        market_id="KXOSCARS-BESTPICTURE",
+        title="Will this movie win Best Picture at the Oscars?",
+        market_type="binary",
+        status="open",
+        yes_bid=0.49,
+        yes_ask=0.51,
+        p_market=0.50,
+        volume=250.0,
+    )
+    output = LiveForecaster.predict(
+        market=market,
+        macro_signals=None,
+        crypto_signals=None,
+        macro_status="fail",
+        crypto_status="fail",
+        external_datasets={
+            "culture_news_data": {
+                "source_status": "active",
+                "article_count": 25,
+                "social_mentions": 100,
+                "attention_score": 0.4,
+                "entertainment_provider_statuses": {"tmdb": "active", "wikimedia_pageviews": "active"},
+                "missing_evidence": ["awards_prediction_data"],
+            }
+        },
+    )
+
+    assert output.domain_signal_status == "no_adjustment"
+    assert output.domain_signal_adjustment == 0.0
+    assert "awards_probability_provider_missing" in output.domain_missing_evidence
 
 
 def test_general_market_does_not_apply_dislocation_inside_threshold() -> None:

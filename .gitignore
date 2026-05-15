@@ -10,3 +10,4 @@ ui/tsconfig.tsbuildinfo
 data/snapshots.parquet
 *.log
 .gitignore
+.vercel

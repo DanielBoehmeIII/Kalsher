@@ -5,19 +5,40 @@ import re
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel
 
-from data.crypto_client import CryptoClient, CryptoSignals
-from data.evidence_adapters import DomainEvidenceAdapters
-from data.exceptions import DataUnavailableError
-from data.kalshi_client import ActiveMarket, KalshiClient, MIN_RANKED_VOLUME
-from data.macro_client import MacroClient, MacroSignals
-from live.inference import InferenceOutput, LiveForecaster
+# Local modules require cachetools, tenacity, numpy, pandas — not all available on Vercel.
+# Import failure is caught here; the app degrades gracefully instead of crashing.
+_BACKEND_AVAILABLE = False
+_BACKEND_ERROR = ""
+
+try:
+    from data.crypto_client import CryptoClient, CryptoSignals
+    from data.evidence_adapters import DomainEvidenceAdapters
+    from data.exceptions import DataUnavailableError
+    from data.kalshi_client import ActiveMarket, KalshiClient, MIN_RANKED_VOLUME
+    from data.macro_client import MacroClient, MacroSignals
+    from live.inference import InferenceOutput, LiveForecaster
+    _BACKEND_AVAILABLE = True
+except Exception as _exc:
+    _BACKEND_ERROR = f"{type(_exc).__name__}: {_exc}"
 
 app = FastAPI(title="Kalsher API", version="0.2.0")
-forecaster = LiveForecaster()
-kalshi_client = KalshiClient()
-macro_client = MacroClient()
-crypto_client = CryptoClient()
-evidence_adapters = DomainEvidenceAdapters()
+
+if _BACKEND_AVAILABLE:
+    forecaster = LiveForecaster()
+    kalshi_client = KalshiClient()
+    macro_client = MacroClient()
+    crypto_client = CryptoClient()
+    evidence_adapters = DomainEvidenceAdapters()
+else:
+    forecaster = None
+    kalshi_client = None
+    macro_client = None
+    crypto_client = None
+    evidence_adapters = None
+
+
+def _degraded_response(reason: str) -> dict[str, object]:
+    return {"status": "degraded", "reason": reason, "data": []}
 
 
 class PredictRequest(BaseModel):
@@ -106,6 +127,15 @@ def _serialize_prediction(out: InferenceOutput) -> dict[str, object]:
         "external_prob": (out.domain_debug or {}).get("external_prob"),
         "provider_match_confidence": (out.domain_debug or {}).get("provider_match_confidence"),
         "provider_freshness": (out.domain_debug or {}).get("provider_freshness"),
+        "parsed_entertainment_form": (out.domain_debug or {}).get("parsed_entertainment_form"),
+        "entertainment_vertical": (out.domain_debug or {}).get("entertainment_vertical"),
+        "entertainment_metric": (out.domain_debug or {}).get("entertainment_metric"),
+        "entertainment_platform": (out.domain_debug or {}).get("entertainment_platform"),
+        "entertainment_entity": (out.domain_debug or {}).get("entertainment_entity"),
+        "entertainment_evidence_status": (out.domain_debug or {}).get("entertainment_evidence_status"),
+        "entertainment_missing_reason": (out.domain_debug or {}).get("entertainment_missing_reason"),
+        "entertainment_adjustment_components": (out.domain_debug or {}).get("entertainment_adjustment_components"),
+        "entertainment_provider_statuses": (out.domain_debug or {}).get("entertainment_provider_statuses"),
         "snapshot_signal_status": out.snapshot_signal_status,
         "prior_snapshot_count": out.prior_snapshot_count,
         "previous_p_market": out.signal_inputs.previous_p_market,
@@ -318,8 +348,24 @@ def _empty_scan_message(all_results: list[dict[str, object]]) -> str:
     )
 
 
+@app.get("/")
+def root() -> dict[str, object]:
+    return {"status": "ok", "service": "Kalsher API", "version": "0.2.0"}
+
+
 @app.get("/health")
 def health() -> dict[str, object]:
+    if not _BACKEND_AVAILABLE:
+        return {
+            "status": "degraded",
+            "reason": _BACKEND_ERROR or "backend_unavailable",
+            "data_source_status": {
+                "kalshi": "unavailable",
+                "macro": "unavailable",
+                "crypto": "unavailable",
+                "snapshots": "unavailable",
+            },
+        }
     macro_signals, macro_status = _resolve_macro_signals()
     crypto_signals, crypto_status = _resolve_crypto_signals()
     adapter_snapshot = evidence_adapters.status_snapshot()
@@ -350,6 +396,8 @@ def health() -> dict[str, object]:
 
 @app.post("/predict")
 def predict(req: PredictRequest) -> dict[str, object]:
+    if not _BACKEND_AVAILABLE:
+        return _degraded_response(_BACKEND_ERROR or "backend_unavailable")
     try:
         market = kalshi_client.get_market(req.market_id)
     except DataUnavailableError as exc:
@@ -368,11 +416,15 @@ def predict(req: PredictRequest) -> dict[str, object]:
 
 @app.get("/scan")
 def scan() -> dict[str, object]:
+    if not _BACKEND_AVAILABLE:
+        return _degraded_response(_BACKEND_ERROR or "backend_unavailable")
     return _scan_payload()
 
 
 @app.get("/scan/summary")
 def scan_summary() -> dict[str, object]:
+    if not _BACKEND_AVAILABLE:
+        return _degraded_response(_BACKEND_ERROR or "backend_unavailable")
     payload = _scan_payload()
     return {
         "count": payload["count"],
@@ -388,11 +440,27 @@ def scan_summary() -> dict[str, object]:
         "top_unknown_tokens": payload["top_unknown_tokens"],
         "rankable_but_no_edge": payload["rankable_but_no_edge"],
         "nonrankable_but_edge": payload["nonrankable_but_edge"],
+        "entertainment_market_count": payload["entertainment_market_count"],
+        "entertainment_scored_count": payload["entertainment_scored_count"],
+        "entertainment_missing_evidence_counts": payload["entertainment_missing_evidence_counts"],
+        "entertainment_provider_status_by_source": payload["entertainment_provider_status_by_source"],
+        "entertainment_unsupported_contract_examples": payload["entertainment_unsupported_contract_examples"],
+        "entertainment_top_entities": payload["entertainment_top_entities"],
+        "entertainment_direct_metric_count": payload["entertainment_direct_metric_count"],
+        "entertainment_context_only_count": payload["entertainment_context_only_count"],
+        "entertainment_discovery_enabled": payload["entertainment_discovery_enabled"],
+        "entertainment_discovered_count": payload["entertainment_discovered_count"],
+        "entertainment_discovery_query_count": payload["entertainment_discovery_query_count"],
+        "entertainment_discovery_error_count": payload["entertainment_discovery_error_count"],
+        "entertainment_discovery_examples": payload["entertainment_discovery_examples"],
+        "entertainment_discovery_missing_reason": payload["entertainment_discovery_missing_reason"],
     }
 
 
 @app.get("/diagnostics/export", response_model=None)
 def diagnostics_export(format: str = "json"):
+    if not _BACKEND_AVAILABLE:
+        return _degraded_response(_BACKEND_ERROR or "backend_unavailable")
     payload = _scan_payload()
     export = {
         "model_coverage": payload["model_coverage"],
@@ -486,6 +554,7 @@ def _scan_payload() -> dict[str, object]:
     provider_snapshot = evidence_adapters.status_snapshot()
     provider_status_by_domain = _provider_status_by_domain(all_results)
     provider_errors_by_domain = _provider_errors_by_domain(all_results)
+    entertainment_diagnostics = _entertainment_diagnostics(all_results)
     return {
         "count": len(diagnostics),
         "ranked_count": len(top_opportunities),
@@ -510,6 +579,7 @@ def _scan_payload() -> dict[str, object]:
         "external_evidence_status": provider_snapshot,
         "provider_status_by_domain": provider_status_by_domain,
         "provider_errors_by_domain": provider_errors_by_domain,
+        **entertainment_diagnostics,
         "pages_fetched": kalshi_client.last_diagnostics.get("pages_fetched", 0),
         "markets_fetched": kalshi_client.last_diagnostics.get("markets_fetched", 0),
         "active_markets": kalshi_client.last_diagnostics.get("active_markets", 0),
@@ -551,6 +621,12 @@ def _scan_payload() -> dict[str, object]:
             1 for item in all_results if abs(float(item.get("total_adj") or 0.0)) > 0.0
         ),
         "snapshot_status": kalshi_client.last_snapshot_status,
+        "entertainment_discovery_enabled": kalshi_client.last_diagnostics.get("entertainment_discovery_enabled", False),
+        "entertainment_discovered_count": kalshi_client.last_diagnostics.get("entertainment_discovered_count", 0),
+        "entertainment_discovery_query_count": kalshi_client.last_diagnostics.get("entertainment_discovery_query_count", 0),
+        "entertainment_discovery_error_count": kalshi_client.last_diagnostics.get("entertainment_discovery_error_count", 0),
+        "entertainment_discovery_examples": kalshi_client.last_diagnostics.get("entertainment_discovery_examples", []),
+        "entertainment_discovery_missing_reason": kalshi_client.last_diagnostics.get("entertainment_discovery_missing_reason"),
     }
 
 
@@ -585,6 +661,51 @@ def _missing_evidence_counts(items: list[dict[str, object]]) -> dict[str, int]:
             source_name = str(source)
             counts[source_name] = counts.get(source_name, 0) + 1
     return dict(sorted(counts.items(), key=lambda pair: pair[1], reverse=True))
+
+
+def _entertainment_diagnostics(items: list[dict[str, object]]) -> dict[str, object]:
+    entertainment = [item for item in items if item.get("internal_domain") == "entertainment/culture"]
+    missing_counts: dict[str, int] = {}
+    provider_statuses: dict[str, dict[str, int]] = {}
+    entities: dict[str, int] = {}
+    unsupported_examples: list[dict[str, object]] = []
+    direct_metric_count = 0
+    context_only_count = 0
+    scored_count = 0
+    for item in entertainment:
+        if item.get("domain_signal_status") == "active":
+            scored_count += 1
+        if item.get("entertainment_evidence_status") == "direct_metric_available":
+            direct_metric_count += 1
+        if item.get("entertainment_evidence_status") == "context_only":
+            context_only_count += 1
+        reason = item.get("entertainment_missing_reason")
+        if reason:
+            reason_text = str(reason)
+            missing_counts[reason_text] = missing_counts.get(reason_text, 0) + 1
+            if len(unsupported_examples) < 5 and reason_text in {"unsupported_or_ambiguous_entertainment_contract", "context_only_without_calibrated_social_baseline"}:
+                unsupported_examples.append({"market_id": item.get("market_id"), "title": item.get("title"), "reason": reason_text})
+        entity = item.get("entertainment_entity")
+        if entity:
+            entity_text = str(entity)
+            entities[entity_text] = entities.get(entity_text, 0) + 1
+        statuses = item.get("entertainment_provider_statuses")
+        if isinstance(statuses, dict):
+            for source, status in statuses.items():
+                source_key = str(source)
+                status_key = str(status)
+                provider_statuses.setdefault(source_key, {})
+                provider_statuses[source_key][status_key] = provider_statuses[source_key].get(status_key, 0) + 1
+    return {
+        "entertainment_market_count": len(entertainment),
+        "entertainment_scored_count": scored_count,
+        "entertainment_missing_evidence_counts": dict(sorted(missing_counts.items(), key=lambda pair: pair[1], reverse=True)),
+        "entertainment_provider_status_by_source": provider_statuses,
+        "entertainment_unsupported_contract_examples": unsupported_examples,
+        "entertainment_top_entities": [entity for entity, _ in sorted(entities.items(), key=lambda pair: pair[1], reverse=True)[:10]],
+        "entertainment_direct_metric_count": direct_metric_count,
+        "entertainment_context_only_count": context_only_count,
+    }
 
 
 def _summary_diagnostics(items: list[dict[str, object]]) -> dict[str, object]:

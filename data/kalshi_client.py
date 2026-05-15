@@ -14,6 +14,13 @@ from data.exceptions import DataUnavailableError
 
 KALSHI_PUBLIC_MARKETS_URL = "https://api.elections.kalshi.com/trade-api/v2/markets"
 MIN_RANKED_VOLUME = 1.0
+ENTERTAINMENT_DISCOVERY_KEYWORDS = (
+    "music", "album", "song", "artist", "Billboard", "Spotify", "Apple Music", "streaming", "streams",
+    "movie", "box office", "film", "Oscar", "Oscars", "Academy Awards", "Grammy", "Grammys",
+    "TV", "Netflix", "Disney", "HBO", "Max", "Hulu", "Prime Video",
+    "YouTube", "TikTok", "Instagram", "Reddit", "social media", "followers", "views", "hashtag",
+    "celebrity", "actor", "actress", "director", "trailer", "release",
+)
 
 
 @dataclass(slots=True)
@@ -82,10 +89,18 @@ class KalshiClient:
             "active_markets": 0,
             "usable_quotes": 0,
             "rankable_quotes": 0,
+            "entertainment_discovery_enabled": False,
+            "entertainment_discovered_count": 0,
+            "entertainment_discovery_query_count": 0,
+            "entertainment_discovery_error_count": 0,
+            "entertainment_discovery_examples": [],
+            "entertainment_discovery_missing_reason": "not_run",
         }
 
     def get_active_markets(self, limit: int = 50, max_pages: int = 5) -> list[ActiveMarket]:
         raw_markets, pages_fetched = self._fetch_market_pages(limit=limit, max_pages=max_pages)
+        discovery_markets, discovery_diagnostics = self._fetch_entertainment_discovery()
+        raw_markets = self._dedupe_raw_markets([*raw_markets, *discovery_markets])
         market_history = self._load_market_history()
         markets: list[ActiveMarket] = []
         for item in raw_markets:
@@ -103,7 +118,10 @@ class KalshiClient:
                 markets.append(parsed)
         if not markets:
             raise DataUnavailableError("kalshi_no_usable_markets")
-        self.last_diagnostics = self._build_diagnostics(markets, pages_fetched, len(raw_markets))
+        self.last_diagnostics = {
+            **self._build_diagnostics(markets, pages_fetched, len(raw_markets)),
+            **discovery_diagnostics,
+        }
         markets.sort(
             key=lambda market: (
                 market.is_active,
@@ -118,6 +136,82 @@ class KalshiClient:
         selected_markets = markets[:limit]
         self._append_snapshots(selected_markets)
         return selected_markets
+
+    def _fetch_entertainment_discovery(self) -> tuple[list[dict[str, Any]], dict[str, object]]:
+        enabled = os.getenv("KALSHI_ENTERTAINMENT_DISCOVERY_ENABLED", "1").lower() not in {"0", "false", "no"}
+        diagnostics: dict[str, object] = {
+            "entertainment_discovery_enabled": enabled,
+            "entertainment_discovered_count": 0,
+            "entertainment_discovery_query_count": 0,
+            "entertainment_discovery_error_count": 0,
+            "entertainment_discovery_examples": [],
+            "entertainment_discovery_missing_reason": None if enabled else "disabled",
+        }
+        if not enabled:
+            return [], diagnostics
+        keywords = [
+            value.strip()
+            for value in os.getenv("KALSHI_ENTERTAINMENT_DISCOVERY_KEYWORDS", ",".join(ENTERTAINMENT_DISCOVERY_KEYWORDS)).split(",")
+            if value.strip()
+        ]
+        max_queries = int(os.getenv("KALSHI_ENTERTAINMENT_DISCOVERY_MAX_QUERIES", "24"))
+        keywords = keywords[:max_queries]
+        markets: list[dict[str, Any]] = []
+        errors = 0
+        page_limit = int(os.getenv("KALSHI_ENTERTAINMENT_DISCOVERY_LIMIT", "100"))
+        for keyword in keywords:
+            diagnostics["entertainment_discovery_query_count"] = int(diagnostics["entertainment_discovery_query_count"]) + 1
+            try:
+                response = requests.get(
+                    self.base_url,
+                    params={"limit": min(max(page_limit, 1), 1000), "search": keyword},
+                    timeout=self.timeout,
+                )
+                response.raise_for_status()
+                payload = response.json()
+            except Exception:
+                errors += 1
+                continue
+            page_markets = payload.get("markets") if isinstance(payload, dict) else []
+            if isinstance(page_markets, list):
+                markets.extend(item for item in page_markets if isinstance(item, dict))
+        markets = self._dedupe_raw_markets(markets)
+        diagnostics["entertainment_discovered_count"] = len(markets)
+        diagnostics["entertainment_discovery_error_count"] = errors
+        diagnostics["entertainment_discovery_examples"] = [
+            {
+                "ticker": self._stable_market_id(item),
+                "title": item.get("title") or item.get("subtitle"),
+            }
+            for item in markets[:5]
+        ]
+        if not markets:
+            if errors and errors == len(keywords):
+                diagnostics["entertainment_discovery_missing_reason"] = "all_discovery_queries_failed"
+            elif errors:
+                diagnostics["entertainment_discovery_missing_reason"] = "no_markets_discovered_some_queries_failed"
+            else:
+                diagnostics["entertainment_discovery_missing_reason"] = "no_markets_discovered"
+        return markets, diagnostics
+
+    @classmethod
+    def _dedupe_raw_markets(cls, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        seen: set[str] = set()
+        deduped: list[dict[str, Any]] = []
+        for item in items:
+            keys = [
+                cls._stable_market_id(item),
+                str(item.get("event_ticker") or "").strip(),
+                str(item.get("series_ticker") or "").strip(),
+            ]
+            key = next((value for value in keys if value), "")
+            if not key:
+                key = str(item.get("title") or item.get("subtitle") or id(item))
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(item)
+        return deduped
 
     def _fetch_market_pages(self, limit: int, max_pages: int) -> tuple[list[dict[str, Any]], int]:
         markets: list[dict[str, Any]] = []

@@ -138,6 +138,65 @@ def test_entertainment_open_data_mocked_music_and_social_context(monkeypatch) ->
     assert float(result.data["attention_score"]) > 0.0
 
 
+def test_entertainment_parser_extracts_common_contract_forms() -> None:
+    from data.providers.entertainment import parse_entertainment_contract
+
+    youtube = parse_entertainment_contract(_market("KXYT", "Will the trailer reach 10M YouTube views?"))
+    assert youtube.vertical == "creator"
+    assert youtube.metric == "views"
+    assert youtube.platform == "youtube"
+    assert youtube.threshold_value == 10_000_000
+
+    box_office = parse_entertainment_contract(_market("KXMOVIE", "Will Example Movie gross over $100M opening weekend?"))
+    assert box_office.vertical == "film_tv"
+    assert box_office.metric == "box_office"
+    assert box_office.threshold_unit == "usd"
+
+    awards = parse_entertainment_contract(_market("KXOSCARS", "Will Example Movie win Best Picture at the Oscars?"))
+    assert awards.vertical == "awards"
+    assert awards.metric == "award_win"
+    assert awards.comparison == "win"
+
+
+def test_entertainment_providers_normalize_missing_keys(monkeypatch) -> None:
+    from data.providers.entertainment import EntertainmentOpenDataClient, parse_entertainment_contract
+
+    monkeypatch.delenv("TMDB_API_KEY", raising=False)
+    monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
+    monkeypatch.setenv("SOCIAL_TREND_REDDIT_ENABLED", "0")
+    client = EntertainmentOpenDataClient()
+    monkeypatch.setattr(client, "cached_json", lambda *args, **kwargs: ({"results": [], "data": {"children": []}, "items": []}, False))
+    market = _market("KXYT", "Will the trailer reach 10M YouTube views?")
+
+    result = client.fetch_context(parse_entertainment_contract(market))
+
+    statuses = result.data["entertainment_provider_statuses"]
+    assert statuses["youtube"] == "missing_key"
+    assert statuses["tmdb"] in {"missing_key", "unsupported_contract"}
+    assert "youtube_view_data" in result.missing_evidence
+
+
+def test_youtube_direct_metric_provider_uses_video_statistics(monkeypatch) -> None:
+    from data.providers.entertainment import EntertainmentOpenDataClient, parse_entertainment_contract
+
+    monkeypatch.setenv("YOUTUBE_API_KEY", "test-key")
+    client = EntertainmentOpenDataClient()
+
+    def fake_cached_json(cache_key, url, *, params=None, headers=None, allow_degraded=False):  # type: ignore[no-untyped-def]
+        if cache_key.startswith("youtube:search:"):
+            return {"items": [{"id": {"videoId": "abc123xyz"}}]}, False
+        if cache_key.startswith("youtube:videos:"):
+            return {"items": [{"statistics": {"viewCount": "12000000", "likeCount": "5000"}, "snippet": {"title": "Trailer"}}]}, False
+        return {"results": [], "data": {"children": []}, "items": []}, False
+
+    monkeypatch.setattr(client, "cached_json", fake_cached_json)
+    result = client.fetch_context(parse_entertainment_contract(_market("KXYT", "Will the trailer reach 10M YouTube views?")))
+
+    assert result.data["youtube_view_count"] == 12_000_000
+    assert result.data["direct_metric_name"] == "views"
+    assert result.data["direct_metric_value"] == 12_000_000
+
+
 def test_culture_adapter_combines_news_catalog_and_social(monkeypatch) -> None:
     from data.evidence_adapters import CultureEvidenceAdapter
     from data.providers.base import ProviderResult

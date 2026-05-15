@@ -5,7 +5,7 @@ from typing import Any
 
 import requests
 
-from data.kalshi_client import KalshiClient
+from data.kalshi_client import ActiveMarket, KalshiClient
 
 
 class MockResponse:
@@ -42,6 +42,7 @@ def test_scan_filters_junk_quotes_from_ranked_results(monkeypatch, tmp_path: Pat
         )
 
     monkeypatch.setattr("data.kalshi_client.requests.get", fake_get)
+    monkeypatch.setenv("KALSHI_ENTERTAINMENT_DISCOVERY_ENABLED", "0")
     monkeypatch.setattr(api_main, "kalshi_client", KalshiClient(snapshots_path=str(tmp_path / "snapshots.parquet")))
     monkeypatch.setattr(api_main, "_resolve_macro_signals", lambda: (None, "fail:test"))
     monkeypatch.setattr(api_main, "_resolve_crypto_signals", lambda: (None, "fail:test"))
@@ -77,6 +78,7 @@ def test_scan_excludes_zero_one_quotes_with_last_price_from_ranked_results(monke
         )
 
     monkeypatch.setattr("data.kalshi_client.requests.get", fake_get)
+    monkeypatch.setenv("KALSHI_ENTERTAINMENT_DISCOVERY_ENABLED", "0")
     monkeypatch.setattr(api_main, "kalshi_client", KalshiClient(snapshots_path=str(tmp_path / "snapshots.parquet")))
     monkeypatch.setattr(api_main, "_resolve_macro_signals", lambda: (None, "fail:test"))
     monkeypatch.setattr(api_main, "_resolve_crypto_signals", lambda: (None, "fail:test"))
@@ -136,6 +138,62 @@ def test_scan_reports_visible_category_mapping_and_raw_category_counts(monkeypat
     assert payload["domain_counts"]["macro/economics"] == 1
     assert payload["raw_kalshi_category_counts"]["Trending"] == 1
     assert payload["raw_kalshi_category_counts"]["Economics"] == 1
+
+
+def test_scan_exposes_entertainment_diagnostics(monkeypatch, tmp_path: Path) -> None:
+    from api import main as api_main
+
+    def fake_get(*args: Any, **kwargs: Any) -> MockResponse:
+        return MockResponse(
+            {
+                "markets": [
+                    {
+                        "ticker": "KXYOUTUBE-VIEWS",
+                        "title": "Will the trailer reach 10M YouTube views?",
+                        "market_type": "binary",
+                        "status": "open",
+                        "yes_bid_dollars": "0.49",
+                        "yes_ask_dollars": "0.51",
+                        "volume": "1200",
+                        "category": "Culture",
+                    }
+                ]
+            }
+        )
+
+    class FakeEvidenceAdapters:
+        def collect(self, market: ActiveMarket) -> dict[str, object]:
+            return {
+                "culture_news_data": {
+                    "source_status": "active",
+                    "direct_metric_name": "views",
+                    "direct_metric_value": 12_000_000,
+                    "direct_metric_provider": "youtube",
+                    "entertainment_provider_statuses": {"youtube": "active", "tmdb": "unsupported_contract"},
+                }
+            }
+
+        def status_snapshot(self) -> dict[str, object]:
+            return {"statuses": {"culture_news_data": "active"}, "errors": {}, "missing_evidence": {}}
+
+        def env_key_presence(self) -> dict[str, bool]:
+            return {}
+
+    monkeypatch.setattr("data.kalshi_client.requests.get", fake_get)
+    monkeypatch.setattr(api_main, "kalshi_client", KalshiClient(snapshots_path=str(tmp_path / "snapshots.parquet")))
+    monkeypatch.setattr(api_main, "evidence_adapters", FakeEvidenceAdapters())
+    monkeypatch.setattr(api_main, "_resolve_macro_signals", lambda: (None, "fail:test"))
+    monkeypatch.setattr(api_main, "_resolve_crypto_signals", lambda: (None, "fail:test"))
+
+    payload = api_main.scan()
+    summary = api_main.scan_summary()
+
+    assert payload["entertainment_market_count"] == 1
+    assert payload["entertainment_scored_count"] == 1
+    assert payload["entertainment_direct_metric_count"] == 1
+    assert payload["entertainment_provider_status_by_source"]["youtube"]["active"] == 1
+    assert payload["entertainment_discovery_enabled"] is True
+    assert "entertainment_market_count" in summary
 
 
 def test_second_scan_populates_general_market_history_inputs(monkeypatch, tmp_path: Path) -> None:
@@ -388,6 +446,7 @@ def test_third_scan_changed_prices_produces_nonzero_deviation_with_std(monkeypat
         )
 
     monkeypatch.setattr("data.kalshi_client.requests.get", fake_get)
+    monkeypatch.setenv("KALSHI_ENTERTAINMENT_DISCOVERY_ENABLED", "0")
     monkeypatch.setattr(api_main, "kalshi_client", KalshiClient(snapshots_path=str(tmp_path / "snapshots.parquet")))
     monkeypatch.setattr(api_main, "_resolve_macro_signals", lambda: (None, "fail:test"))
     monkeypatch.setattr(api_main, "_resolve_crypto_signals", lambda: (None, "fail:test"))

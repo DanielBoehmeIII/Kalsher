@@ -800,8 +800,11 @@ class CultureEvidenceAdapter(OptionalEvidenceAdapter):
         "REDDIT_USER_AGENT",
         "MUSICBRAINZ_USER_AGENT",
         "AWARDS_PREDICTION_API_KEY",
+        "TMDB_API_KEY",
+        "YOUTUBE_API_KEY",
+        "WIKIMEDIA_USER_AGENT",
     )
-    missing_sources = ("news_data", "box_office_data", "music_chart_data", "social_trend_data", "awards_prediction_data")
+    missing_sources = ("news_data", "box_office_data", "music_chart_data", "social_trend_data", "awards_prediction_data", "tmdb_data", "youtube_view_data")
     provider_label = "culture evidence"
     slots = (
         ProviderSlot(key="news", label="GDELT news provider", env_keys=("NEWS_PROVIDER", "CULTURE_NEWS_API_KEY"), missing_sources=("news_data",)),
@@ -809,6 +812,9 @@ class CultureEvidenceAdapter(OptionalEvidenceAdapter):
         ProviderSlot(key="social", label="Reddit public search social trend data", env_keys=("REDDIT_USER_AGENT", "SOCIAL_TREND_REDDIT_ENABLED"), missing_sources=("social_trend_data",)),
         ProviderSlot(key="box_office", label="box office provider", env_keys=("BOX_OFFICE_API_KEY",), missing_sources=("box_office_data",)),
         ProviderSlot(key="awards", label="awards prediction provider", env_keys=("AWARDS_PREDICTION_API_KEY",), missing_sources=("awards_prediction_data",)),
+        ProviderSlot(key="tmdb", label="TMDB film/TV context provider", env_keys=("TMDB_API_KEY",), missing_sources=("tmdb_data",)),
+        ProviderSlot(key="youtube", label="YouTube direct view-count provider", env_keys=("YOUTUBE_API_KEY",), missing_sources=("youtube_view_data",)),
+        ProviderSlot(key="wikimedia", label="Wikimedia pageviews context provider", env_keys=("WIKIMEDIA_USER_AGENT",), missing_sources=("wikimedia_pageviews",)),
     )
 
     def __init__(
@@ -826,7 +832,7 @@ class CultureEvidenceAdapter(OptionalEvidenceAdapter):
                 "OSCAR", "OSCARS", "GRAMMY", "GRAMMYS", "EMMY", "EMMYS", "MOVIE", "FILM", "BOX", "OFFICE",
                 "CELEBRITY", "MUSIC", "ALBUM", "BILLBOARD", "ARTIST", "STREAMING", "STREAM", "STREAMS", "SPOTIFY",
                 "APPLE", "YOUTUBE", "TIKTOK", "INSTAGRAM", "TWITTER", "REDDIT", "HASHTAG", "TREND", "TRENDING",
-                "NETFLIX", "HBO", "DISNEY", "TAYLOR", "SWIFT",
+                "NETFLIX", "HBO", "DISNEY", "MAX", "HULU", "TAYLOR", "SWIFT", "TRAILER", "RELEASE", "RENEWED",
             },
         ):
             return _not_applicable(self.source_key, self.provider_label, market)
@@ -857,8 +863,12 @@ class CultureEvidenceAdapter(OptionalEvidenceAdapter):
         else:
             missing.update(news_result.missing_evidence)
         if entertainment_result.status in {"active", "degraded_cache", "no_adjustment"}:
-            if evidence.get("music_catalog_available") or entertainment_contract.vertical == "music":
+            if evidence.get("music_catalog_available"):
                 missing.discard("music_chart_data")
+            if evidence.get("tmdb_match_count"):
+                missing.discard("tmdb_data")
+            if evidence.get("youtube_view_count") is not None:
+                missing.discard("youtube_view_data")
             if evidence.get("reddit_post_count") is not None:
                 missing.discard("social_trend_data")
             if entertainment_result.freshness:

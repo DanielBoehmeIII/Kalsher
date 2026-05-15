@@ -15,9 +15,15 @@ import {
   Vote,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import type { ModelCoverage as Coverage } from "@/lib/types";
+import { useMemo } from "react";
+import type { ModelCoverage as Coverage, ScanMarket } from "@/lib/types";
 import { titleCase } from "@/lib/format";
-import { Badge, Panel, StatusDot, statusTone } from "./ui-elements";
+import { Badge, Panel, StatusDot, cn, statusTone } from "./ui-elements";
+
+export type ModelCoverageSelection = {
+  domain: string;
+  tradeType: string;
+};
 
 const domainMeta: Record<string, { label: string; icon: LucideIcon }> = {
   sports: { label: "Sports", icon: Dumbbell },
@@ -48,8 +54,20 @@ const expectedDomains = [
   "general/unknown",
 ];
 
-export function ModelCoverage({ coverage }: { coverage: Coverage[] }) {
+export function ModelCoverage({
+  coverage,
+  markets = [],
+  selected,
+  onSelectTradeType,
+}: {
+  coverage: Coverage[];
+  markets?: ScanMarket[];
+  selected?: ModelCoverageSelection | null;
+  onSelectTradeType?: (selection: ModelCoverageSelection) => void;
+}) {
   const byDomain = new Map(coverage.map((item) => [item.domain ?? "unknown", item]));
+  const typeCountsByDomain = useMemo(() => groupTradeTypesByDomain(markets), [markets]);
+
   return (
     <Panel className="p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -75,6 +93,7 @@ export function ModelCoverage({ coverage }: { coverage: Coverage[] }) {
           const tone = statusTone(status === "missing" ? "model_missing" : status);
           const pct = markets > 0 ? Math.min(100, Math.round((evaluated / markets) * 100)) : 0;
           const missing = item?.most_common_missing_evidence?.[0]?.[0] ?? "not observed";
+          const tradeTypes = typeCountsByDomain.get(domain) ?? [];
           return (
             <div key={domain} className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
               <div className="flex items-start justify-between gap-3">
@@ -103,12 +122,69 @@ export function ModelCoverage({ coverage }: { coverage: Coverage[] }) {
                   {missing}
                 </span>
               </div>
+              <div className="mt-4 border-t border-white/10 pt-3">
+                <div className="mb-2 text-[10px] font-semibold uppercase text-slate-500">Trade types</div>
+                {tradeTypes.length > 0 ? (
+                  <div className="flex max-h-24 flex-wrap gap-1.5 overflow-auto pr-1">
+                    {tradeTypes.map(({ tradeType, count }) => {
+                      const isSelected = selected?.domain === domain && selected.tradeType === tradeType;
+                      return (
+                        <button
+                          key={tradeType}
+                          type="button"
+                          onClick={() => onSelectTradeType?.({ domain, tradeType })}
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase transition",
+                            isSelected
+                              ? "border-cyan-300/50 bg-cyan-300/15 text-cyan-100"
+                              : "border-white/10 bg-black/20 text-slate-300 hover:border-cyan-300/30 hover:text-cyan-100",
+                          )}
+                        >
+                          <span className="max-w-[9rem] truncate">{titleCase(tradeType)}</span>
+                          <span className="text-slate-500">{count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="text-xs text-slate-600">No typed markets</div>
+                )}
+              </div>
             </div>
           );
         })}
       </div>
     </Panel>
   );
+}
+
+function groupTradeTypesByDomain(markets: ScanMarket[]) {
+  const byDomain = new Map<string, Map<string, number>>();
+  for (const market of markets) {
+    const domain = market.domain ?? "unknown";
+    const tradeType = getTradeType(market);
+    if (!byDomain.has(domain)) {
+      byDomain.set(domain, new Map());
+    }
+    const typeCounts = byDomain.get(domain);
+    typeCounts?.set(tradeType, (typeCounts.get(tradeType) ?? 0) + 1);
+  }
+  return new Map(
+    Array.from(byDomain.entries()).map(([domain, typeCounts]) => [
+      domain,
+      Array.from(typeCounts.entries())
+        .map(([tradeType, count]) => ({ tradeType, count }))
+        .sort((a, b) => b.count - a.count || a.tradeType.localeCompare(b.tradeType)),
+    ]),
+  );
+}
+
+export function getCoverageTradeType(market: ScanMarket) {
+  return getTradeType(market);
+}
+
+function getTradeType(market: ScanMarket) {
+  return market.parsed_market_type ?? market.entertainment_metric ?? market.sports_form ?? market.market_type ?? "unknown";
 }
 
 function MiniStat({ label, value }: { label: string; value: number }) {

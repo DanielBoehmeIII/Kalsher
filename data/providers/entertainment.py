@@ -13,12 +13,21 @@ from data.providers.base import BaseProviderClient, ProviderResult, ProviderStat
 
 class EntertainmentContract(BaseModel):
     query: str | None = None
-    vertical: str = "culture"
+    vertical: str = "unknown"
+    metric: str = "unknown"
+    entity_name: str | None = None
+    platform: str = "unknown"
     entities: list[str] = Field(default_factory=list)
     threshold: float | None = None
+    threshold_value: float | None = None
+    threshold_unit: str | None = None
     direction: str | None = None
+    comparison: str = "unknown"
     platform_hint: str | None = None
+    deadline: str | None = None
     parse_confidence: float = 0.0
+    confidence: float = 0.0
+    missing_reason: str | None = None
 
 
 class EntertainmentOpenDataClient(BaseProviderClient):
@@ -33,6 +42,11 @@ class EntertainmentOpenDataClient(BaseProviderClient):
     ITUNES_URL = "https://itunes.apple.com/search"
     MUSICBRAINZ_URL = "https://musicbrainz.org/ws/2/release/"
     REDDIT_SEARCH_URL = "https://www.reddit.com/search.json"
+    TMDB_SEARCH_URL = "https://api.themoviedb.org/3/search/multi"
+    TMDB_TRENDING_URL = "https://api.themoviedb.org/3/trending/all/week"
+    YOUTUBE_SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
+    YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos"
+    WIKIMEDIA_PAGEVIEWS_URL = "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia.org/all-access/user/{title}/daily/{start}/{end}"
 
     def __init__(self) -> None:
         super().__init__(
@@ -62,7 +76,40 @@ class EntertainmentOpenDataClient(BaseProviderClient):
         provider_errors: dict[str, str] = {}
         degraded = False
 
-        if contract.vertical in {"music", "awards", "celebrity", "culture", "social_media"}:
+        tmdb = self._fetch_tmdb(contract)
+        provider_statuses["tmdb"] = tmdb.status
+        if tmdb.error:
+            provider_errors["tmdb"] = tmdb.error
+        if tmdb.status in {ProviderStatus.ACTIVE.value, ProviderStatus.DEGRADED_CACHE.value, ProviderStatus.NO_MATCH.value, ProviderStatus.UNSUPPORTED_CONTRACT.value, ProviderStatus.MISSING_KEY.value}:
+            data.update(tmdb.data)
+            degraded = degraded or tmdb.status == ProviderStatus.DEGRADED_CACHE.value
+            missing.update(tmdb.missing_evidence)
+        else:
+            missing.update(tmdb.missing_evidence)
+
+        youtube = self._fetch_youtube(contract)
+        provider_statuses["youtube"] = youtube.status
+        if youtube.error:
+            provider_errors["youtube"] = youtube.error
+        if youtube.status in {ProviderStatus.ACTIVE.value, ProviderStatus.DEGRADED_CACHE.value, ProviderStatus.NO_MATCH.value, ProviderStatus.UNSUPPORTED_CONTRACT.value, ProviderStatus.MISSING_KEY.value}:
+            data.update(youtube.data)
+            degraded = degraded or youtube.status == ProviderStatus.DEGRADED_CACHE.value
+            missing.update(youtube.missing_evidence)
+        else:
+            missing.update(youtube.missing_evidence)
+
+        wikimedia = self._fetch_wikimedia_pageviews(contract)
+        provider_statuses["wikimedia_pageviews"] = wikimedia.status
+        if wikimedia.error:
+            provider_errors["wikimedia_pageviews"] = wikimedia.error
+        if wikimedia.status in {ProviderStatus.ACTIVE.value, ProviderStatus.DEGRADED_CACHE.value, ProviderStatus.NO_MATCH.value, ProviderStatus.UNSUPPORTED_CONTRACT.value}:
+            data.update(wikimedia.data)
+            degraded = degraded or wikimedia.status == ProviderStatus.DEGRADED_CACHE.value
+            missing.update(wikimedia.missing_evidence)
+        else:
+            missing.update(wikimedia.missing_evidence)
+
+        if contract.vertical in {"music", "awards", "celebrity", "unknown", "social", "creator"}:
             itunes = self._fetch_itunes(contract)
             provider_statuses["itunes"] = itunes.status
             if itunes.error:
@@ -73,7 +120,7 @@ class EntertainmentOpenDataClient(BaseProviderClient):
             else:
                 missing.update(itunes.missing_evidence)
 
-        if contract.vertical == "music" or contract.platform_hint == "spotify":
+        if contract.vertical == "music" or contract.platform in {"spotify", "apple_music", "billboard"}:
             musicbrainz = self._fetch_musicbrainz(contract)
             provider_statuses["musicbrainz"] = musicbrainz.status
             if musicbrainz.error:
@@ -84,7 +131,7 @@ class EntertainmentOpenDataClient(BaseProviderClient):
             else:
                 missing.update(musicbrainz.missing_evidence)
 
-        if contract.vertical in {"social_media", "celebrity", "music", "awards", "culture"}:
+        if contract.vertical in {"social", "creator", "celebrity", "music", "awards", "unknown"}:
             reddit = self._fetch_reddit(contract)
             provider_statuses["reddit"] = reddit.status
             if reddit.error:
@@ -100,6 +147,7 @@ class EntertainmentOpenDataClient(BaseProviderClient):
         data["catalog_match_count"] = catalog_count
         data["social_mentions"] = social_mentions
         data["provider_statuses"] = provider_statuses
+        data["entertainment_provider_statuses"] = provider_statuses
         if provider_errors:
             data["provider_errors"] = provider_errors
         data["attention_score"] = _attention_score(catalog_count=catalog_count, social_mentions=social_mentions, reddit_score=float(data.get("reddit_total_score") or 0.0))
@@ -122,6 +170,155 @@ class EntertainmentOpenDataClient(BaseProviderClient):
             missing_evidence=sorted(missing or {"entertainment_open_data"}),
             freshness=utc_now_iso(),
         )
+
+    def _fetch_tmdb(self, contract: EntertainmentContract) -> ProviderResult:
+        if contract.vertical not in {"film_tv", "awards", "celebrity"} and contract.platform != "tmdb":
+            return ProviderResult(
+                source_key=self.source_key,
+                status=ProviderStatus.UNSUPPORTED_CONTRACT.value,
+                provider="tmdb",
+                data={"tmdb_supported": False},
+                missing_evidence=[],
+            )
+        if not os.getenv("TMDB_API_KEY"):
+            return ProviderResult(
+                source_key=self.source_key,
+                status=ProviderStatus.MISSING_KEY.value,
+                provider="tmdb",
+                data={"configured_env_key": "TMDB_API_KEY"},
+                missing_evidence=["tmdb_data"],
+            )
+        if not contract.query:
+            return ProviderResult(source_key=self.source_key, status=ProviderStatus.NO_MATCH.value, provider="tmdb", missing_evidence=["tmdb_data"])
+        try:
+            payload, degraded = self.cached_json(
+                f"tmdb:search:{contract.query.lower()}",
+                self.TMDB_SEARCH_URL,
+                params={"api_key": os.getenv("TMDB_API_KEY"), "query": contract.query, "include_adult": "false", "language": "en-US", "page": 1},
+                allow_degraded=True,
+            )
+            results = payload.get("results") if isinstance(payload, dict) else []
+            items = [item for item in results if isinstance(item, dict)] if isinstance(results, list) else []
+            if not items:
+                return ProviderResult(source_key=self.source_key, status=ProviderStatus.NO_MATCH.value, provider="tmdb", data={"tmdb_match_count": 0}, missing_evidence=["tmdb_data"], freshness=utc_now_iso())
+            top = items[0]
+            return ProviderResult(
+                source_key=self.source_key,
+                status=ProviderStatus.DEGRADED_CACHE.value if degraded else ProviderStatus.ACTIVE.value,
+                provider="tmdb",
+                data={
+                    "tmdb_match_count": len(items),
+                    "tmdb_top_result": {
+                        "id": top.get("id"),
+                        "media_type": top.get("media_type"),
+                        "title": top.get("title") or top.get("name"),
+                        "release_date": top.get("release_date") or top.get("first_air_date"),
+                        "popularity": top.get("popularity"),
+                    },
+                    "tmdb_popularity": top.get("popularity"),
+                },
+                freshness=utc_now_iso(),
+            )
+        except Exception as exc:
+            return self.failed(exc, ["tmdb_data"])
+
+    def _fetch_youtube(self, contract: EntertainmentContract) -> ProviderResult:
+        if contract.platform != "youtube" and contract.metric != "views":
+            return ProviderResult(source_key=self.source_key, status=ProviderStatus.UNSUPPORTED_CONTRACT.value, provider="youtube_data_api", data={"youtube_supported": False})
+        if not os.getenv("YOUTUBE_API_KEY"):
+            return ProviderResult(
+                source_key=self.source_key,
+                status=ProviderStatus.MISSING_KEY.value,
+                provider="youtube_data_api",
+                data={"configured_env_key": "YOUTUBE_API_KEY"},
+                missing_evidence=["youtube_view_data"],
+            )
+        if not contract.query:
+            return ProviderResult(source_key=self.source_key, status=ProviderStatus.NO_MATCH.value, provider="youtube_data_api", missing_evidence=["youtube_view_data"])
+        try:
+            video_id = _youtube_video_id(contract.query)
+            if video_id is None:
+                search_payload, _ = self.cached_json(
+                    f"youtube:search:{contract.query.lower()}",
+                    self.YOUTUBE_SEARCH_URL,
+                    params={"key": os.getenv("YOUTUBE_API_KEY"), "part": "snippet", "type": "video", "q": contract.query, "maxResults": 1},
+                    allow_degraded=True,
+                )
+                items = search_payload.get("items") if isinstance(search_payload, dict) else []
+                if isinstance(items, list) and items:
+                    item_id = items[0].get("id") if isinstance(items[0], dict) else None
+                    if isinstance(item_id, dict):
+                        video_id = item_id.get("videoId")
+            if not video_id:
+                return ProviderResult(source_key=self.source_key, status=ProviderStatus.NO_MATCH.value, provider="youtube_data_api", data={"youtube_match_count": 0}, missing_evidence=["youtube_view_data"], freshness=utc_now_iso())
+            payload, degraded = self.cached_json(
+                f"youtube:videos:{video_id}",
+                self.YOUTUBE_VIDEOS_URL,
+                params={"key": os.getenv("YOUTUBE_API_KEY"), "part": "statistics,snippet", "id": video_id},
+                allow_degraded=True,
+            )
+            items = payload.get("items") if isinstance(payload, dict) else []
+            item = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
+            stats = item.get("statistics") if isinstance(item, dict) else {}
+            snippet = item.get("snippet") if isinstance(item, dict) else {}
+            view_count = _as_float(stats.get("viewCount")) if isinstance(stats, dict) else None
+            if view_count is None:
+                return ProviderResult(source_key=self.source_key, status=ProviderStatus.NO_MATCH.value, provider="youtube_data_api", missing_evidence=["youtube_view_data"], freshness=utc_now_iso())
+            return ProviderResult(
+                source_key=self.source_key,
+                status=ProviderStatus.DEGRADED_CACHE.value if degraded else ProviderStatus.ACTIVE.value,
+                provider="youtube_data_api",
+                data={
+                    "youtube_video_id": video_id,
+                    "youtube_view_count": int(view_count),
+                    "youtube_like_count": None if not isinstance(stats, dict) else _as_float(stats.get("likeCount")),
+                    "youtube_title": None if not isinstance(snippet, dict) else snippet.get("title"),
+                    "direct_metric_provider": "youtube",
+                    "direct_metric_name": "views",
+                    "direct_metric_value": int(view_count),
+                },
+                freshness=utc_now_iso(),
+            )
+        except Exception as exc:
+            text = str(exc).lower()
+            if "429" in text or "quota" in text or "rate" in text:
+                return ProviderResult(source_key=self.source_key, status=ProviderStatus.RATE_LIMITED.value, provider="youtube_data_api", missing_evidence=["youtube_view_data"], error=str(exc)[:300])
+            return self.failed(exc, ["youtube_view_data"])
+
+    def _fetch_wikimedia_pageviews(self, contract: EntertainmentContract) -> ProviderResult:
+        if not contract.query:
+            return ProviderResult(source_key=self.source_key, status=ProviderStatus.UNSUPPORTED_CONTRACT.value, provider="wikimedia_pageviews")
+        try:
+            from datetime import datetime, timedelta, timezone
+            from urllib.parse import quote
+
+            end = datetime.now(timezone.utc).date() - timedelta(days=1)
+            start = end - timedelta(days=14)
+            title = quote(contract.query.replace(" ", "_"), safe="")
+            payload, degraded = self.cached_json(
+                f"wikimedia:pageviews:{contract.query.lower()}",
+                self.WIKIMEDIA_PAGEVIEWS_URL.format(title=title, start=start.strftime("%Y%m%d"), end=end.strftime("%Y%m%d")),
+                headers={"User-Agent": os.getenv("WIKIMEDIA_USER_AGENT", "Kalsher/0.1 entertainment-context")},
+                allow_degraded=True,
+            )
+            items = payload.get("items") if isinstance(payload, dict) else []
+            views = [int(item.get("views") or 0) for item in items if isinstance(item, dict)]
+            if not views:
+                return ProviderResult(source_key=self.source_key, status=ProviderStatus.NO_MATCH.value, provider="wikimedia_pageviews", data={"wikimedia_pageviews_days": 0}, missing_evidence=["wikimedia_pageviews"], freshness=utc_now_iso())
+            return ProviderResult(
+                source_key=self.source_key,
+                status=ProviderStatus.DEGRADED_CACHE.value if degraded else ProviderStatus.ACTIVE.value,
+                provider="wikimedia_pageviews",
+                data={
+                    "wikimedia_pageviews_total": sum(views),
+                    "wikimedia_pageviews_days": len(views),
+                    "wikimedia_pageviews_latest": views[-1],
+                    "wikimedia_context_only": True,
+                },
+                freshness=utc_now_iso(),
+            )
+        except Exception as exc:
+            return self.failed(exc, ["wikimedia_pageviews"])
 
     def _fetch_itunes(self, contract: EntertainmentContract) -> ProviderResult:
         media, entity = _itunes_media_and_entity(contract)
@@ -250,39 +447,77 @@ def parse_entertainment_contract(market: ActiveMarket) -> EntertainmentContract:
     text = f"{market.title} {market.subtitle or ''}"
     upper = f"{market.market_id} {text} {market.category or ''} {' '.join(market.tags or ())}".upper()
     tokens = set(re.findall(r"[A-Z0-9]+", upper))
-    vertical = "culture"
+    vertical = "unknown"
+    metric = "unknown"
     if {"MUSIC", "SONG", "ALBUM", "ARTIST", "BILLBOARD", "SPOTIFY", "STREAM", "STREAMS", "GRAMMY", "GRAMMYS"} & tokens:
         vertical = "music"
-    if {"MOVIE", "FILM", "BOX", "OFFICE", "OSCAR", "OSCARS", "NETFLIX", "HBO", "DISNEY"} & tokens:
-        vertical = "film"
-    if {"TIKTOK", "INSTAGRAM", "YOUTUBE", "TWITTER", "X", "REDDIT", "HASHTAG", "TREND", "TRENDING", "MENTIONS"} & tokens:
-        vertical = "social_media"
+    if {"MOVIE", "FILM", "BOX", "OFFICE", "OSCAR", "OSCARS", "NETFLIX", "HBO", "DISNEY", "SHOW", "RENEWED", "TV"} & tokens:
+        vertical = "film_tv"
+    if {"TIKTOK", "INSTAGRAM", "YOUTUBE", "TWITTER", "X", "REDDIT", "HASHTAG", "TREND", "TRENDING", "MENTIONS", "FOLLOWERS", "VIEWS"} & tokens:
+        vertical = "creator" if "YOUTUBE" in tokens else "social"
     if {"CELEBRITY", "TAYLOR", "SWIFT", "TRAVIS", "KELCE"} & tokens:
         vertical = "celebrity"
     if {"OSCAR", "OSCARS", "GRAMMY", "GRAMMYS", "EMMY", "EMMYS", "AWARD", "AWARDS"} & tokens:
         vertical = "awards"
 
-    platform_hint = None
-    for platform in ("SPOTIFY", "APPLE", "YOUTUBE", "TIKTOK", "INSTAGRAM", "NETFLIX", "HBO", "DISNEY", "REDDIT"):
-        if platform in tokens:
-            platform_hint = platform.lower()
+    platform = "unknown"
+    platform_map = {"APPLE": "apple_music", "BILLBOARD": "billboard", "YOUTUBE": "youtube", "TIKTOK": "tiktok", "INSTAGRAM": "instagram", "REDDIT": "reddit", "SPOTIFY": "spotify"}
+    for platform_token in ("SPOTIFY", "APPLE", "BILLBOARD", "YOUTUBE", "TIKTOK", "INSTAGRAM", "NETFLIX", "HBO", "DISNEY", "REDDIT"):
+        if platform_token in tokens:
+            platform = platform_map.get(platform_token, platform_token.lower())
             break
+    if vertical == "film_tv" and platform == "unknown":
+        platform = "tmdb"
+    if {"VIEW", "VIEWS"} & tokens:
+        metric = "views"
+    elif {"FOLLOWER", "FOLLOWERS"} & tokens:
+        metric = "followers"
+    elif {"MENTION", "MENTIONS", "TREND", "TRENDING", "HASHTAG"} & tokens:
+        metric = "mentions"
+    elif {"BOX", "OFFICE", "GROSS"} & tokens:
+        metric = "box_office"
+    elif {"WIN", "AWARD", "AWARDS", "OSCAR", "OSCARS", "GRAMMY", "GRAMMYS"} & tokens:
+        metric = "award_win"
+    elif {"CHART", "RANK", "BILLBOARD"} & tokens or "#1" in text:
+        metric = "chart_rank"
+    elif {"STREAM", "STREAMS"} & tokens:
+        metric = "streams"
+    elif {"RELEASE", "RENEWED", "RENEW"} & tokens:
+        metric = "release"
+
+    platform_hint = None if platform == "unknown" else platform
 
     entities = _extract_entities(text)
     query = _best_query(text, entities)
-    threshold = _parse_threshold(upper)
+    threshold, threshold_unit = _parse_threshold_with_unit(upper)
     direction = "above" if re.search(r"\b(ABOVE|OVER|AT LEAST|MORE THAN|HIGHER|TOP)\b", upper) else None
     if direction is None and re.search(r"\b(BELOW|UNDER|LESS THAN|LOWER|FEWER)\b", upper):
         direction = "below"
-    confidence = 0.15 + (0.25 if query else 0.0) + (0.20 if entities else 0.0) + (0.15 if vertical != "culture" else 0.0) + (0.10 if threshold is not None else 0.0)
+    comparison = direction or "unknown"
+    if metric == "award_win":
+        comparison = "win"
+    elif metric in {"views", "followers", "streams"} and direction == "above":
+        comparison = "reach"
+    elif metric == "release":
+        comparison = "release_by"
+    confidence = 0.15 + (0.25 if query else 0.0) + (0.20 if entities else 0.0) + (0.15 if vertical != "unknown" else 0.0) + (0.10 if threshold is not None else 0.0)
+    missing_reason = None if query and vertical != "unknown" and metric != "unknown" else "unsupported_or_ambiguous_entertainment_contract"
     return EntertainmentContract(
         query=query,
         vertical=vertical,
+        metric=metric,
+        entity_name=query,
+        platform=platform,
         entities=entities,
         threshold=threshold,
+        threshold_value=threshold,
+        threshold_unit=threshold_unit,
         direction=direction,
+        comparison=comparison,
         platform_hint=platform_hint,
         parse_confidence=min(1.0, confidence),
+        confidence=min(1.0, confidence),
+        missing_reason=missing_reason,
     )
 
 
@@ -308,9 +543,16 @@ def _extract_entities(text: str) -> list[str]:
 
 
 def _parse_threshold(text: str) -> float | None:
-    match = re.search(r"\b(?:TOP|ABOVE|OVER|AT LEAST|MORE THAN|UNDER|BELOW|LESS THAN)\s+(\d+(?:,\d{3})*(?:\.\d+)?)([KMB])?\b", text)
+    return _parse_threshold_with_unit(text)[0]
+
+
+def _parse_threshold_with_unit(text: str) -> tuple[float | None, str | None]:
+    match = re.search(r"(?:#\s*|NUMBER\s+)?(\d+)(?:\s*(?:ST|ND|RD|TH))?\b", text) if re.search(r"\b(#\s*1|NUMBER\s+1|RANK)\b", text) else None
+    if match and re.search(r"\b(CHART|RANK|BILLBOARD|SPOTIFY|ALBUM|SONG)\b", text):
+        return float(match.group(1)), "rank"
+    match = re.search(r"\b(?:TOP|ABOVE|OVER|AT LEAST|MORE THAN|UNDER|BELOW|LESS THAN|REACH|HIT|GROSS)\s+\$?(\d+(?:,\d{3})*(?:\.\d+)?)([KMB])?\b", text)
     if not match:
-        return None
+        return None, None
     value = float(match.group(1).replace(",", ""))
     suffix = match.group(2)
     if suffix == "K":
@@ -319,19 +561,27 @@ def _parse_threshold(text: str) -> float | None:
         value *= 1_000_000
     elif suffix == "B":
         value *= 1_000_000_000
-    return value
+    unit = {"K": "count", "M": "count", "B": "count"}.get(suffix, "count")
+    if "$" in text[max(0, match.start() - 8):match.start() + 8] or "GROSS" in text or "BOX" in text:
+        unit = "usd"
+    return value, unit
 
 
 def _itunes_media_and_entity(contract: EntertainmentContract) -> tuple[str, str]:
-    if contract.vertical == "film":
+    if contract.vertical == "film_tv":
         return "movie", "movie"
-    if contract.vertical == "social_media":
+    if contract.vertical in {"social", "creator"}:
         return "all", "allTrack"
     if contract.vertical == "music":
         if contract.platform_hint in {"youtube", "tiktok"}:
             return "music", "musicVideo"
         return "music", "song"
     return "all", "allTrack"
+
+
+def _youtube_video_id(query: str) -> str | None:
+    match = re.search(r"(?:v=|youtu\.be/|youtube\.com/shorts/)([A-Za-z0-9_-]{6,})", query)
+    return match.group(1) if match else None
 
 
 def _artist_credit(item: dict[str, Any]) -> str | None:
