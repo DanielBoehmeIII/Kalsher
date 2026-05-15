@@ -5,36 +5,60 @@ import re
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel
 
-# Local modules require cachetools, tenacity, numpy, pandas — not all available on Vercel.
-# Import failure is caught here; the app degrades gracefully instead of crashing.
-_BACKEND_AVAILABLE = False
-_BACKEND_ERROR = ""
-
-try:
-    from data.crypto_client import CryptoClient, CryptoSignals
-    from data.evidence_adapters import DomainEvidenceAdapters
-    from data.exceptions import DataUnavailableError
-    from data.kalshi_client import ActiveMarket, KalshiClient, MIN_RANKED_VOLUME
-    from data.macro_client import MacroClient, MacroSignals
-    from live.inference import InferenceOutput, LiveForecaster
-    _BACKEND_AVAILABLE = True
-except Exception as _exc:
-    _BACKEND_ERROR = f"{type(_exc).__name__}: {_exc}"
-
 app = FastAPI(title="Kalsher API", version="0.2.0")
 
-if _BACKEND_AVAILABLE:
-    forecaster = LiveForecaster()
-    kalshi_client = KalshiClient()
-    macro_client = MacroClient()
-    crypto_client = CryptoClient()
-    evidence_adapters = DomainEvidenceAdapters()
-else:
-    forecaster = None
-    kalshi_client = None
-    macro_client = None
-    crypto_client = None
-    evidence_adapters = None
+# All data/live imports happen lazily inside _init_backend() / _init_evidence()
+# so the app boots on Vercel without heavy deps (cachetools, numpy, etc.).
+_backend_initialized = False
+_BACKEND_AVAILABLE = False
+_BACKEND_ERROR = ""
+_evidence_initialized = False
+
+forecaster = None
+kalshi_client = None
+macro_client = None
+crypto_client = None
+evidence_adapters = None
+DataUnavailableError: type | None = None
+MIN_RANKED_VOLUME: float = 500.0
+
+
+def _init_backend() -> bool:
+    global _backend_initialized, _BACKEND_AVAILABLE, _BACKEND_ERROR
+    global forecaster, kalshi_client, macro_client, crypto_client
+    global DataUnavailableError, MIN_RANKED_VOLUME
+    if _backend_initialized:
+        return _BACKEND_AVAILABLE
+    _backend_initialized = True
+    try:
+        from data.crypto_client import CryptoClient
+        from data.exceptions import DataUnavailableError as _Err
+        from data.kalshi_client import KalshiClient, MIN_RANKED_VOLUME as _MinVol
+        from data.macro_client import MacroClient
+        from live.inference import LiveForecaster
+        forecaster = LiveForecaster()
+        kalshi_client = KalshiClient()
+        macro_client = MacroClient()
+        crypto_client = CryptoClient()
+        DataUnavailableError = _Err
+        MIN_RANKED_VOLUME = _MinVol
+        _BACKEND_AVAILABLE = True
+    except Exception as exc:
+        _BACKEND_ERROR = f"{type(exc).__name__}: {exc}"
+    return _BACKEND_AVAILABLE
+
+
+def _init_evidence() -> bool:
+    global _evidence_initialized, evidence_adapters
+    if _evidence_initialized:
+        return evidence_adapters is not None
+    _evidence_initialized = True
+    try:
+        from data.evidence_adapters import DomainEvidenceAdapters
+        evidence_adapters = DomainEvidenceAdapters()
+    except Exception:
+        pass
+    return evidence_adapters is not None
 
 
 def _degraded_response(reason: str) -> dict[str, object]:
@@ -165,7 +189,7 @@ def _build_prediction(
     crypto_signals: CryptoSignals | None,
     crypto_status: str,
 ) -> dict[str, object]:
-    external_datasets = evidence_adapters.collect(market)
+    external_datasets = evidence_adapters.collect(market) if evidence_adapters is not None else {}
     result = _serialize_prediction(
         forecaster.predict(
             market=market,
@@ -184,7 +208,7 @@ def _build_prediction(
     result["active"] = market.is_active
     result["rankable_quote"] = market.has_rankable_quote
     result["raw_kalshi_category"] = market.category
-    result["external_evidence_status"] = evidence_adapters.status_snapshot()["statuses"]
+    result["external_evidence_status"] = evidence_adapters.status_snapshot()["statuses"] if evidence_adapters is not None else {}
     return result
 
 
@@ -355,7 +379,7 @@ def root() -> dict[str, object]:
 
 @app.get("/health")
 def health() -> dict[str, object]:
-    if not _BACKEND_AVAILABLE:
+    if not _init_backend():
         return {
             "status": "degraded",
             "reason": _BACKEND_ERROR or "backend_unavailable",
@@ -368,7 +392,6 @@ def health() -> dict[str, object]:
         }
     macro_signals, macro_status = _resolve_macro_signals()
     crypto_signals, crypto_status = _resolve_crypto_signals()
-    adapter_snapshot = evidence_adapters.status_snapshot()
     return {
         "status": "ok",
         "data_source_status": {
@@ -377,8 +400,6 @@ def health() -> dict[str, object]:
             "crypto": crypto_status,
             "snapshots": kalshi_client.last_snapshot_status,
         },
-        "external_evidence_status": adapter_snapshot,
-        "env_key_presence": evidence_adapters.env_key_presence(),
         "details": {
             "kalshi": {"status": "unknown", "base_url": kalshi_client.base_url},
             "snapshots": {
@@ -387,7 +408,6 @@ def health() -> dict[str, object]:
             },
             "fred": {"status": macro_status, "available": macro_signals is not None},
             "coingecko": {"status": crypto_status, "available": crypto_signals is not None},
-            "adapters": adapter_snapshot,
         },
         "macro_available": macro_signals is not None,
         "crypto_available": crypto_signals is not None,
@@ -396,8 +416,9 @@ def health() -> dict[str, object]:
 
 @app.post("/predict")
 def predict(req: PredictRequest) -> dict[str, object]:
-    if not _BACKEND_AVAILABLE:
+    if not _init_backend():
         return _degraded_response(_BACKEND_ERROR or "backend_unavailable")
+    _init_evidence()
     try:
         market = kalshi_client.get_market(req.market_id)
     except DataUnavailableError as exc:
@@ -416,15 +437,17 @@ def predict(req: PredictRequest) -> dict[str, object]:
 
 @app.get("/scan")
 def scan() -> dict[str, object]:
-    if not _BACKEND_AVAILABLE:
+    if not _init_backend():
         return _degraded_response(_BACKEND_ERROR or "backend_unavailable")
+    _init_evidence()
     return _scan_payload()
 
 
 @app.get("/scan/summary")
 def scan_summary() -> dict[str, object]:
-    if not _BACKEND_AVAILABLE:
+    if not _init_backend():
         return _degraded_response(_BACKEND_ERROR or "backend_unavailable")
+    _init_evidence()
     payload = _scan_payload()
     return {
         "count": payload["count"],
@@ -459,8 +482,9 @@ def scan_summary() -> dict[str, object]:
 
 @app.get("/diagnostics/export", response_model=None)
 def diagnostics_export(format: str = "json"):
-    if not _BACKEND_AVAILABLE:
+    if not _init_backend():
         return _degraded_response(_BACKEND_ERROR or "backend_unavailable")
+    _init_evidence()
     payload = _scan_payload()
     export = {
         "model_coverage": payload["model_coverage"],
@@ -551,7 +575,7 @@ def _scan_payload() -> dict[str, object]:
     missing_evidence_counts = _missing_evidence_counts(all_results)
     unknown_tokens = _most_common_unknown_tokens(all_results)
     summary = _summary_diagnostics(all_results)
-    provider_snapshot = evidence_adapters.status_snapshot()
+    provider_snapshot = evidence_adapters.status_snapshot() if evidence_adapters is not None else {"statuses": {}}
     provider_status_by_domain = _provider_status_by_domain(all_results)
     provider_errors_by_domain = _provider_errors_by_domain(all_results)
     entertainment_diagnostics = _entertainment_diagnostics(all_results)
