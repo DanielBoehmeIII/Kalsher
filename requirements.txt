@@ -7,3 +7,6 @@ pandas
 numpy
 
 tenacity
+
+tenacity
+cachetools
