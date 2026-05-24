@@ -315,8 +315,12 @@ class KalshiClient:
             snapshot_frame["ts"] = pd.to_datetime(snapshot_frame["ts"], utc=True, errors="coerce")
             snapshot_frame.to_parquet(self.snapshots_path, index=False)
         except Exception as exc:
-            self.last_snapshot_status = "fail"
-            self.last_snapshot_error = str(exc)
+            error_str = str(exc)
+            if any(kw in error_str.lower() for kw in ["pyarrow", "fastparquet", "engine for filetype", "missing optional dependency"]):
+                self.last_snapshot_status = "disabled:parquet_unavailable"
+            else:
+                self.last_snapshot_status = "fail"
+            self.last_snapshot_error = error_str
             return
 
         self.last_snapshot_status = "live"

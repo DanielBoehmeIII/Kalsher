@@ -53,12 +53,16 @@ export function DashboardHeader({
 
           <div className="flex flex-col gap-4 lg:items-end">
             <div className="flex flex-wrap gap-2">
-              {["kalshi", "macro", "crypto", "snapshots"].map((source) => (
-                <Badge key={source} tone={statusTone(statuses[source])}>
-                  <StatusDot tone={statusTone(statuses[source])} />
-                  {source}: {(statuses[source] ?? "unknown").toUpperCase()}
-                </Badge>
-              ))}
+              {["kalshi", "macro", "crypto", "snapshots"].map((source) => {
+                const raw = statuses[source] ?? "unknown";
+                const label = raw.toLowerCase().startsWith("disabled") ? "UNAVAILABLE" : raw.toUpperCase();
+                return (
+                  <Badge key={source} tone={statusTone(raw)}>
+                    <StatusDot tone={statusTone(raw)} />
+                    {source}: {label}
+                  </Badge>
+                );
+              })}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button

@@ -101,6 +101,7 @@ export function statusTone(value?: string): "success" | "warning" | "danger" | "
   if (["seeded", "no_adjustment", "inactive", "missing_key", "not_implemented"].includes(normalized)) return "warning";
   if (["source_failed", "fail", "failed", "error", "insufficient_data", "model_missing"].includes(normalized)) return "danger";
   if (["not_evaluated", "unknown"].includes(normalized)) return "neutral";
+  if (normalized.startsWith("disabled")) return "warning";
   if (normalized.includes("fail")) return "danger";
   return "info";
 }

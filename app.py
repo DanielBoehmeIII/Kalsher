@@ -21,7 +21,12 @@ def render_data_source_status(status: dict[str, str]) -> None:
     columns = st.columns(4)
     for idx, source in enumerate(["kalshi", "macro", "crypto", "snapshots"]):
         value = str(status.get(source, "fail")).upper()
-        state = "LIVE" if value in {"LIVE", "FRED", "COINGECKO", "SEEDED"} else "FAIL"
+        if value.startswith("DISABLED"):
+            state = "DISABLED"
+        elif value in {"LIVE", "FRED", "COINGECKO", "SEEDED"}:
+            state = "LIVE"
+        else:
+            state = "FAIL"
         columns[idx].metric(source.capitalize(), state, delta=value)
 
 

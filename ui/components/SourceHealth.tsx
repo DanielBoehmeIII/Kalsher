@@ -40,6 +40,7 @@ function SourceTile({ source, status, error }: { source: string; status?: string
   const [open, setOpen] = useState(false);
   const Icon = sourceIcons[source as keyof typeof sourceIcons] ?? Database;
   const tone = statusTone(status);
+  const isDisabled = (status ?? "").toLowerCase().startsWith("disabled");
   return (
     <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
       <div className="flex items-center justify-between gap-3">
@@ -51,23 +52,27 @@ function SourceTile({ source, status, error }: { source: string; status?: string
             <div className="text-sm font-semibold capitalize text-white">{source}</div>
             <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">
               <StatusDot tone={tone} />
-              {(status ?? "unknown").toUpperCase()}
+              {isDisabled ? "UNAVAILABLE" : (status ?? "unknown").toUpperCase()}
             </div>
           </div>
         </div>
-        <Badge tone={tone}>{tone === "success" ? "LIVE" : tone === "danger" ? "FAIL" : "INACTIVE"}</Badge>
+        <Badge tone={tone}>{isDisabled ? "DISABLED" : tone === "success" ? "LIVE" : tone === "danger" ? "FAIL" : "INACTIVE"}</Badge>
       </div>
-      {error ? (
-        <button
-          type="button"
-          onClick={() => setOpen((value) => !value)}
-          className="mt-3 flex w-full items-center gap-2 text-left text-xs text-amber-200"
-        >
-          {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-          Error details
-        </button>
+      {isDisabled ? (
+        <p className="mt-3 text-xs leading-5 text-slate-400">Snapshot history disabled in serverless runtime.</p>
+      ) : error ? (
+        <>
+          <button
+            type="button"
+            onClick={() => setOpen((value) => !value)}
+            className="mt-3 flex w-full items-center gap-2 text-left text-xs text-amber-200"
+          >
+            {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            Error details
+          </button>
+          {open && error ? <p className="mt-2 rounded-xl bg-black/30 p-3 text-xs leading-5 text-slate-300">{error}</p> : null}
+        </>
       ) : null}
-      {open && error ? <p className="mt-2 rounded-xl bg-black/30 p-3 text-xs leading-5 text-slate-300">{error}</p> : null}
     </div>
   );
 }
